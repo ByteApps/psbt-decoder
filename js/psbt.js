@@ -548,8 +548,17 @@
     return null;
   }
 
-  /** A script can hold the key itself or, as in pay-to-pubkey-hash fragments, its HASH160. */
-  const scriptNamesKey = (script, pkHex, keyHash) => { const x = hex(script); return x.includes(pkHex) || x.includes(keyHash); };
+  /**
+   * Whether a redeem/witness script checks a signature by this key. Only standard forms say so for
+   * certain: a custom script may push a key, or its HASH160, without ever checking it, so that is null.
+   */
+  function scriptChecksKey(script, pkHex, keyHash, network) {
+    const inner = Script.classifyInner(script, network);
+    if (inner.type === 'p2pk') return pkHex === inner.pubkey;
+    if (inner.type === 'p2pkh') return keyHash === inner.hash;
+    if (inner.type === 'multisig' && script[script.length - 1] === 0xae) return inner.pubkeys.includes(pkHex);
+    return Script.disassemble(script).some(t => t.data && [pkHex, keyHash].includes(hex(t.data))) ? null : false;
+  }
 
   /**
    * Whether the signing public key is the one this input's locking script commits to.
@@ -571,11 +580,11 @@
     }
     if (t === 'p2wsh' || t === 'p2sh-p2wsh') {
       if (!inp.witnessScript) return null;
-      return scriptNamesKey(inp.witnessScript, pkHex, h);
+      return scriptChecksKey(inp.witnessScript, pkHex, h, inp.network);
     }
     if (t === 'p2sh') {
       if (!inp.redeemScript) return null;
-      return scriptNamesKey(inp.redeemScript, pkHex, h);
+      return scriptChecksKey(inp.redeemScript, pkHex, h, inp.network);
     }
     if (t === 'p2tr') {
       const xo = xonlyHex(pkHex);
@@ -587,8 +596,8 @@
   /**
    * Check that a final scriptSig/witness has exactly the items its spend type needs.
    * @returns {null|{sigs: number, pubkeys?: string[]}} null when it does not, or when the script is
-   * not one we fully understand. `pubkeys` (script order) is set when the final data does not say
-   * which key made which signature.
+   * not one we fully understand. `pubkeys` (script order) is set for redeem/witness scripts and
+   * multisig: the keys to try each signature against.
    */
   function finalLayout(inp) {
     if (!inp.utxo || !inp.spkClass || !inp.spend) return null;
@@ -602,6 +611,7 @@
     const scriptSpend = (items, script) => {
       const inner = Script.classifyInner(script, inp.network);
       if (inner.type === 'p2pk') return items.length === 1 && Script.isDERSig(items[0]) ? { sigs: 1, pubkeys: [inner.pubkey] } : null;
+      if (inner.type === 'p2pkh') return sigAndKey(items) && hex(Crypto.hash160(items[1])) === inner.hash ? { sigs: 1, pubkeys: [hex(items[1])] } : null;
       if (inner.type !== 'multisig' || script[script.length - 1] !== 0xae) return null;
       const [dummy, ...sigs] = items;
       if (!dummy || dummy.length || sigs.length !== inner.m || !sigs.every(Script.isDERSig)) return null;
@@ -933,8 +943,10 @@
         else { inp.spend.label = 'Unknown (raw transaction, no UTXO info)'; inp.spend.description = inp.spend.label; }
       }
       // Final data for a script we do not fully understand: how many signatures it needs is not known.
+      // Same for a tapscript that takes several (sigs, script, control block): the spend type says 1.
+      const multiSigLeaf = rawSigs.some(s => s.tapScriptPath) && splitTapWitness(inp.witness).items.length > 3;
       if ((finalized || rawSigned) && !inp.final.slots && !inp.final.reject && !p.finalUnparsed
-        && (utxo ? !rawSigs.some(s => s.tapKeyPath || s.tapScriptPath) : inp.have < inp.need)) inp.need = null;
+        && (multiSigLeaf || (utxo ? !rawSigs.some(s => s.tapKeyPath || s.tapScriptPath) : inp.have < inp.need))) inp.need = null;
       for (const d of [...p.bip32, ...p.tapBip32]) fingerprints.add(d.fingerprint);
       estVsize += estimateInputVsize(inp.spend);
       model.inputs.push(inp);

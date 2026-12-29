@@ -446,11 +446,50 @@ function oneIn({ spkHex, valueIn = 100000n, valueOut = 99000n, entries }) {
   }
   both('p2sh-p2wpkh PUSHDATA1', isRejected, sh(NEST), pd1(NEST), [nestSig, K1], /one direct push/, 1);
   isRejected('p2sh-p2wpkh PUSHDATA1, redeem field kept', psbt(sh(NEST), kv(4, NONE, b(NEST)), finalScriptSig(pd1(NEST)), finalWitness(nestSig, K1)), /one direct push/, 1);
-  { // Key hash inside the script: the partial signature is checkable, the final layout is not
+  { // P2PKH script inside P2WSH or P2SH: the final data names the key, the script holds its hash
     const pkh = '76a914' + h160(K1) + '88ac', s = e143(D1, b(pkh), wsh(pkh));
     isValid('p2wsh pkh partial', psbt(wsh(pkh), kv(5, NONE, b(pkh)), partialSig(K1, s)));
-    isWarned('p2wsh pkh final', psbt(wsh(pkh), finalWitness(s, K1, pkh)));
-    isUnchecked('p2wsh pkh partial + final, script field stripped', psbt(wsh(pkh), partialSig(K1, s), finalWitness(s, K1, pkh)));
+    isValid('p2wsh pkh partial + final, script field stripped', psbt(wsh(pkh), partialSig(K1, s), finalWitness(s, K1, pkh)));
+    both('p2wsh pkh', isClean, wsh(pkh), '', [s, K1, pkh]);
+    both('p2wsh pkh corrupted', isInvalid, wsh(pkh), '', [corrupt(s), K1, pkh]);
+    both('p2wsh pkh wrong key', isRejected, wsh(pkh), '', [e143(D2, b(pkh), wsh(pkh)), K2, pkh], /public key is not the one/, 1);
+    const l = signEcdsa(Tx.sighashLegacy(tx, 0, b(pkh), 1), D1);
+    both('p2sh pkh', isClean, sh(pkh), push(l) + push(K1) + push(pkh), []);
+    both('p2sh pkh corrupted', isInvalid, sh(pkh), push(corrupt(l)) + push(K1) + push(pkh), []);
+  }
+
+  // --- A key the script only mentions proves nothing: `<decoy> DROP <key> CHECKSIG` ---
+  for (const [name, decoy] of [['key hash', h160(K1)], ['key', K1]]) {
+    const script = push(decoy) + '75' + push(K2) + 'ac';
+    const legacy = (d) => signEcdsa(Tx.sighashLegacy(tx, 0, b(script), 1), d);
+    for (const [who, d, k] of [['decoy', D1, K1], ['real key', D2, K2]]) {
+      isUnchecked(`p2wsh ${name} decoy, partial by ${who}`, psbt(wsh(script), kv(5, NONE, b(script)), partialSig(k, e143(d, b(script), wsh(script)))));
+      isUnchecked(`p2sh ${name} decoy, partial by ${who}`, psbt(sh(script), kv(4, NONE, b(script)), partialSig(k, legacy(d))));
+    }
+    isInvalid(`p2wsh ${name} decoy, partial by a key not in the script`, psbt(wsh(script), kv(5, NONE, b(script)), partialSig(K3, e143(D3, b(script), wsh(script)))));
+  }
+  { // CHECKMULTISIGVERIFY as the last opcode leaves nothing on the stack, so it is not a standard multisig
+    const script = '51' + push(K1) + push(K2) + '52af';
+    isUnchecked('p2wsh CHECKMULTISIGVERIFY partial', psbt(wsh(script), kv(5, NONE, b(script)), partialSig(K1, e143(D1, b(script), wsh(script)))));
+  }
+
+  // --- Tapscript taking several signatures: how many it needs is unknown, never "2 of 1" ---
+  {
+    const add = `20${X1}ac20${K2.slice(2)}ba529c`;
+    for (const [name, m] of [['final', psbt(TR, finalWitness(s64, s64, add, control))], ['raw tx', raw(TR, '', [s64, s64, add, control])], ['raw tx, no prevout', raw(null, '', [s64, s64, add, control])]]) {
+      eq(`CHECKSIGADD ${name}: signatures present`, m.inputs[0].have, 2);
+      eq(`CHECKSIGADD ${name}: requirement unknown`, m.inputs[0].need, null);
+      isUnchecked(`CHECKSIGADD ${name}`, m);
+    }
+    eq('single-key tapscript final: needs 1', psbt(TR, finalWitness(s64, leaf, control)).inputs[0].need, 1);
+  }
+
+  // --- A witness on an input that is not SegWit ---
+  {
+    const spk = '76a914' + h160(K1) + '88ac', s = signEcdsa(Tx.sighashLegacy(tx, 0, b(spk), 1), D1);
+    both('p2pkh + witness data', isRejected, spk, push(s) + push(K1), ['01'], /witness data but is not a SegWit input/, 1);
+    const [la, lc] = [D1, D3].map(d => signEcdsa(Tx.sighashLegacy(tx, 0, b(ws), 1), d));
+    both('p2sh multisig + witness data', isRejected, sh(ws), '00' + push(la) + push(lc) + pd1(ws), ['01'], /witness data but is not a SegWit input/, 2);
   }
 
   // --- DER-shaped data ending 0x00 is an ECDSA type 0 signature only where a signature goes ---
