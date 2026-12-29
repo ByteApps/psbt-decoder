@@ -21,7 +21,8 @@ Everything runs client-side in the browser. No build step, no network requests �
   - `non_witness_utxo` txid mismatch, witness_utxo/non_witness_utxo disagreement
   - `redeem_script` / `witness_script` hash mismatch against the scriptPubKey
   - dangerous sighash flags (`SIGHASH_NONE`, `SINGLE`, `ANYONECANPAY`) declared or found in signatures
-  - change detection via BIP32 derivation / master fingerprints; external outputs to verify
+  - ECDSA and Schnorr signature verification for common input types when prevout data is present
+  - change *claims* only when a derivation public key matches the output locking script; ownership itself is not proven
   - dust outputs, OP_RETURN burns, non-standard scripts, duplicate inputs, address reuse
   - RBF signalling, locktime interpretation, unknown / proprietary fields
 - **Inputs / outputs cards** with outpoint, amount, address, spend type (P2PKH, P2SH-P2WPKH, P2WSH multisig m-of-n, P2TR key/script path…), sequence decoding, signatures with sighash, derivation paths, taproot fields.
@@ -43,32 +44,70 @@ Paste a PSBT / transaction and press **Decode** (or ⌘/Ctrl+Enter). "Example PS
 
 ## Security notes
 
-- The app never sends data anywhere on its own. The only network access is the optional **Fetch from mempool.space** button (which reveals the input txids of the transaction you are inspecting) and explorer links, both only on your click.
+- The app never sends data anywhere on its own. The only network access is the optional **Fetch from mempool.space** button (which reveals the input txids of the transaction you are inspecting) and explorer links, both only on your click. That panel is hidden in `?embed=1` mode (used by Dustpan).
+- Signatures are verified with in-page ECDSA (legacy, BIP143) and BIP340 Schnorr for common spend types (P2PKH, P2WPKH, P2SH-P2WPKH, P2WSH, P2TR key-path) when prevouts include everything those hashes need, and — for single-key types — when the signing public key is the one the locking script commits to. A signature is reported **invalid** only in that fully supported case. Incomplete or unsupported spends (missing redeem/witness script, Taproot script-path, annex, `OP_CODESEPARATOR`, unusual sighash flags, unknown types) are **not checked**, never false-invalid. Shared sighash fields are cached so large multi-input PSBTs stay responsive.
+- A change label is an **unverified claim**: the output’s derivation fingerprint matches an input, and the claimed public key matches the locking script. Taproot outputs without BIP371 `tap_internal_key` (and without a parseable key-path tweak) stay unknown rather than a mismatch warning. This decoder has no wallet, so it cannot prove the key belongs to the signer.
+- ECDSA sighash type `0` is treated as **danger**. `SIGHASH_DEFAULT` (0) is valid only for Taproot/Schnorr.
+- There is no Content-Security-Policy meta tag on this page. A `style-src 'self'` policy would block the inline `style` attributes the UI uses, `frame-ancestors` is ignored in a meta tag, and Dustpan’s offline build inlines this HTML/CSS/JS into a sandboxed `srcdoc` where a decoder CSP would also apply.
+- Dustpan loads the decoder with `?embed=1` and the transaction in the URL hash (online) or by inlining the page (offline). This repo does not implement a `postMessage` load listener.
 - "No structural problems found" means the data is internally consistent — it can **not** tell you whether the external addresses are the ones you intend to pay. Always verify destinations and amounts yourself.
-- A raw (non-PSBT) transaction carries no UTXO information, so the fee and change cannot be verified from it alone — supply the previous transactions via the Input amounts panel.
+- A raw (non-PSBT) transaction carries no UTXO information, so the fee and change cannot be verified from it alone — supply the previous transactions via the Input amounts panel (standalone only).
 
 ## Tests
 
+The site itself needs no build step. Automated tests run under Node (unit) and Playwright Chromium (e2e). External network calls are mocked/aborted in e2e.
+
 ```sh
+# All unit suites (crypto, tx, script, psbt, fixtures, analysis, ui)
+npm test
+# or: node test/run-unit.js
+
+# Individual unit files
 node test/test-crypto.js     # SHA-256 / RIPEMD-160 / base58 / bech32 vectors
 node test/test-tx.js         # raw tx parsing, txid, round-trip
 node test/test-script.js     # output classifier: witness programs vs malformed look-alikes
 node test/test-psbt.js       # PSBT construction / parsing / analysis
 node test/test-fixtures.js   # fixtures generated with embit (signed, multisig, taproot, traps)
+node test/test-analysis.js   # security-check / verdict coverage
+node test/test-ui.js         # UI renderers + static HTML/CSS (relative assets for Pages)
+node test/test-security.js   # change claims, signature verification, sighash 0, embed constraints
+node test/test-verify.js     # BIP340 Schnorr vectors + positive ECDSA vectors
+node test/test-fixtures-verify.js  # valid + tampered fixtures per spend type
+node test/test-sig-hardening.js    # no false-invalids on incomplete/unsupported spends
+node test/test-verify-perf.js      # sighash cache hit counts + valid multi-input verify
+
+# E2E (serves the tree under /psbt-decoder/ like GitHub Pages; needs Playwright Chromium)
+npm install                  # devDependency only — not required to view the site
+npx playwright install chromium
+npm run test:e2e             # Pages subpath, CSP-violation checks, Dustpan sandbox/srcdoc embed
+
+# Regenerate fixtures / demo data
 python3 test/gen_psbts.py    # regenerate test/fixtures.json (requires `pip install embit`)
 python3 test/gen_example.py  # regenerate the bundled demo data
 ```
+
+### CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push to `main`:
+
+| Job | What it runs |
+|-----|----------------|
+| **Unit tests** | `node test/run-unit.js` — all `test/test-*.js` suites |
+| **E2E (Pages subpath + embed)** | Playwright against a local server that mirrors `https://objsal.github.io/psbt-decoder/` (`/psbt-decoder/` prefix); outside network is aborted |
+| **All checks passed** | Gate job that succeeds only when every required suite above succeeded (fails if any needed job failed, was cancelled, or was skipped) |
+
+The workflow uses a read-only `GITHUB_TOKEN`, no secrets, no `pull_request_target`, and pins third-party actions by commit SHA. There are no path filters — every change runs the full gate.
 
 ## Layout
 
 ```
 index.html        page
 css/style.css     styles
-js/crypto.js      SHA-256, RIPEMD-160 (pure JS)
+js/crypto.js      SHA-256, RIPEMD-160, ECDSA / Schnorr verify (pure JS)
 js/bytes.js       hex/base64, varints, byte reader with segment recording
 js/encoding.js    base58check, bech32/bech32m, BIP32 helpers
 js/script.js      opcodes, disassembler, script classification, addresses
-js/tx.js          raw transaction parser / serializer
+js/tx.js          raw transaction parser / serializer and sighash (legacy, BIP143, BIP341)
 js/psbt.js        PSBT v0/v2 parser + normalized model
 js/analysis.js    security checks and verdict
 js/ui.js          rendering (flow diagram, cards, annotated hex, JSON)

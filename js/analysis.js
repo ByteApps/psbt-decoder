@@ -25,14 +25,20 @@
     for (const w of model.warnings) add('warn', 'Parser warning', w);
 
     // --- Signing status
+    const verified = model.signaturesVerified === true;
     const statusText = {
       unsigned: ['info', 'Unsigned', 'No signatures are present. Nothing can be broadcast from this data; it still needs to be signed by the required keys.'],
-      partial: ['info', 'Partially signed', 'Some inputs are signed (or some multisig signatures are collected) but the transaction is not complete.'],
-      signed: ['warn', 'Fully signed', 'All inputs carry the required signatures. Anyone holding this data can broadcast it — treat it as final.'],
-      finalized: ['warn', 'Finalized', 'All inputs are finalized. The transaction can be extracted and broadcast by anyone holding this data.'],
+      partial: ['info', 'Partially signed', 'Some inputs carry signatures (or some multisig signatures are collected) but the transaction is not complete.'],
+      signed: ['info', verified ? 'Fully signed' : 'Fully signed', verified ? 'All inputs carry the required signatures, and those signatures verified against the transaction sighash.' : 'All inputs carry the required number of signatures.'],
+      finalized: ['info', 'Finalized', verified ? 'All inputs are finalized, a transaction can be extracted, and the signatures verified.' : 'All inputs are finalized and a transaction can be extracted.'],
+      invalid: ['danger', 'Invalid signatures', 'One or more signatures failed verification, or an ECDSA input used sighash type 0. Do not treat this transaction as signed.'],
       empty: ['danger', 'No inputs', 'Transaction has no inputs and is invalid.'],
-    }[model.status];
+    }[model.status] || ['warn', model.status, ''];
     add(statusText[0], `Signing status: ${statusText[1]}`, statusText[2]);
+    if (model.signaturesVerified === null && inputs.some(i => (i.signatures && i.signatures.length) || (i.rawSignatures && i.rawSignatures.length) || i.finalized)) {
+      add('info', 'Some signatures could not be checked',
+        'Verification needs the previous output script and amount (and, for SegWit/Taproot, every input’s prevout). Missing UTXO data means those signatures were not cryptographically checked.');
+    }
     inputs.forEach(i => {
       if (i.status === 'partial') add('info', `Input #${i.index} partially signed`, `${i.have} of ${i.need} required signature(s) present (${i.spend.label}).`);
     });
@@ -66,17 +72,20 @@
       if (seen.has(key)) add('danger', `Duplicate input #${i.index}`, `Outpoint ${key} appears more than once. The transaction is invalid.`);
       seen.add(key);
       for (const p of i.problems) add(p.level, `Input #${i.index}`, p.text);
-      // sighash
+      // sighash — SIGHASH_DEFAULT (0) is Taproot/Schnorr only; ECDSA type 0 is non-standard
       const all = new Set([...i.sighashes, ...(i.declaredSighash !== undefined ? [i.declaredSighash] : [])]);
       for (const sh of all) {
-        const name = Psbt.sighashName(sh);
         const base = sh & 0x1f, acp = sh & 0x80;
+        const fromEcdsa = [...i.signatures, ...i.rawSignatures].some(s => s.kind === 'ecdsa' && s.sighash === sh);
+        const fromSchnorr = [...i.signatures, ...i.rawSignatures].some(s => s.kind === 'schnorr' && s.sighash === sh);
+        const ecdsaContext = fromEcdsa || (i.declaredSighash === sh && !fromSchnorr && !i.spend.taproot);
+        const name = Psbt.sighashName(sh, { ecdsa: ecdsaContext && sh === 0 });
         if (base === 2) add('danger', `Input #${i.index} uses ${name}`, 'SIGHASH_NONE does not commit to any output: whoever holds this signature can redirect ALL the funds to themselves.');
         else if (base === 3) add('warn', `Input #${i.index} uses ${name}`, 'SIGHASH_SINGLE only commits to the output with the same index; other outputs can be changed after signing.');
         else if (acp) add('warn', `Input #${i.index} uses ${name}`, 'ANYONECANPAY lets other parties add inputs after you sign (normal for some coinjoin/crowdfund flows, otherwise suspicious).');
+        else if (sh === 0 && ecdsaContext) add('danger', `Input #${i.index} uses ECDSA sighash type 0`, 'SIGHASH_DEFAULT (0) exists only for Taproot/Schnorr. For ECDSA this value is invalid and must not be treated like a clean SIGHASH_ALL signature.');
         else if (!(sh === 0 || sh === 1)) add('warn', `Input #${i.index} uses unknown sighash 0x${sh.toString(16)}`, 'Non-standard sighash flag.');
       }
-      if (i.declaredSighash !== undefined && i.declaredSighash !== 1 && i.declaredSighash !== 0) { /* already reported above */ }
       if (i.spend.m === null && i.utxo) add('warn', `Input #${i.index}: script information missing`, `${i.spend.label}. The signer cannot know what conditions it is signing for.`);
       if (i.psbt && i.psbt.unknown && i.psbt.unknown.length) add('info', `Input #${i.index} has ${i.psbt.unknown.length} unknown field(s)`, i.psbt.unknown.map(u => `type 0x${u.type.toString(16)}`).join(', '));
       if (i.psbt && i.psbt.proprietary && i.psbt.proprietary.length) add('info', `Input #${i.index} has proprietary field(s)`, i.psbt.proprietary.map(p => p.identifierText || p.identifier).join(', '));
@@ -102,8 +111,19 @@
       if (o.isChange) { change += o.value; changeCount++; } else if (o.type !== 'op_return') { external += o.value; externalCount++; }
     }
     for (const [a, n] of addrCount) if (n > 1) add('info', 'Repeated destination', `${a} appears in ${n} outputs.`);
+    const mismatchOuts = outputs.filter(o => o.changeConfidence === 'mismatch');
+    if (mismatchOuts.length) {
+      add('warn', `${mismatchOuts.length} output(s) have a derivation key that does not match the locking script`,
+        `Output(s) ${mismatchOuts.map(o => '#' + o.index).join(', ')} include BIP32 data whose public key does not correspond to the script being paid. That is not change.`);
+    }
     if (model.kind === 'psbt' && model.fingerprints.length) {
-      add(changeCount ? 'ok' : 'info', `${changeCount} change output(s) identified`, `${changeCount ? fmtAmount(change) + ' returns to a key with master fingerprint ' + model.fingerprints.join('/') + '. ' : ''}${externalCount} output(s) totalling ${fmtAmount(external)} go to external addresses with no derivation info — verify each one against the intended recipient.`);
+      if (changeCount) {
+        add('info', `${changeCount} output(s) claimed as change (unverified)`,
+          `${fmtAmount(change)} goes to output(s) whose derivation fingerprint matches an input and whose public key matches the locking script. This decoder has no wallet of its own, so it cannot prove those keys belong to the signer — fingerprints and paths can be copied. Confirm the change address in your wallet. ${externalCount} other output(s) totalling ${fmtAmount(external)} should be checked against the intended recipient.`);
+      } else {
+        add('info', 'No change output could be confirmed',
+          'Derivation data is present, but no output both matches an input fingerprint and has a public key that locks that output. Treat destinations as external until you verify them.');
+      }
     } else {
       add('warn', 'Change cannot be identified', model.kind === 'psbt' ? 'No BIP32 derivation paths are present, so none of the outputs can be proven to belong to the signer. Treat every output as an external payment and verify the addresses.' : 'A raw transaction carries no key information. Verify every destination address manually.');
     }
@@ -131,7 +151,7 @@
     const levels = checks.map(c => c.level);
     let verdict, verdictTitle, verdictDetail;
     // Once every input is signed the next irreversible act is broadcasting, not signing.
-    const act = (model.status === 'finalized' || model.status === 'signed' || model.status === 'signed?') ? 'broadcast' : 'sign';
+    const act = (model.status === 'finalized' || model.status === 'signed' || model.status === 'signed?' || model.status === 'invalid') ? 'broadcast' : 'sign';
     if (levels.includes('danger')) { verdict = 'danger'; verdictTitle = `Do not ${act} — critical issues found`; verdictDetail = 'One or more checks flagged a condition that can lose funds or indicates an invalid/malicious transaction.'; }
     else if (levels.includes('warn')) { verdict = 'caution'; verdictTitle = `Review carefully before ${act}ing`; verdictDetail = 'Structural checks passed, but there are warnings you should understand first.'; }
     else { verdict = 'ok'; verdictTitle = 'No structural problems found'; verdictDetail = 'Fee, sighash flags, scripts and UTXO data are consistent. Still confirm every external address and amount yourself — this tool cannot know who the recipients are.'; }

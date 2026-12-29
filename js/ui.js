@@ -19,7 +19,15 @@
     danger: '<svg viewBox="0 0 16 16" fill="#f85149"><path d="M8 16A8 8 0 118 0a8 8 0 010 16zM5.28 4.22a.75.75 0 00-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 101.06 1.06L8 9.06l2.72 2.72a.75.75 0 101.06-1.06L9.06 8l2.72-2.72a.75.75 0 00-1.06-1.06L8 6.94 5.28 4.22z"/></svg>',
     info: '<svg viewBox="0 0 16 16" fill="#58a6ff"><path d="M8 16A8 8 0 118 0a8 8 0 010 16zm.75-11a.75.75 0 10-1.5 0 .75.75 0 001.5 0zM7 7.25a.75.75 0 011.5 0v3.5a.75.75 0 01-1.5 0v-3.5z"/></svg>',
   };
-  const STATUS_CHIP = { unsigned: ['gray', 'Unsigned'], partial: ['yellow', 'Partially signed'], signed: ['green', 'Fully signed'], finalized: ['green', 'Finalized'], empty: ['red', 'No inputs'], 'signed?': ['green', 'Signed'] };
+  const STATUS_CHIP = {
+    unsigned: ['gray', 'Unsigned'],
+    partial: ['yellow', 'Partially signed'],
+    signed: ['green', 'Signed'],
+    finalized: ['green', 'Finalized'],
+    invalid: ['red', 'Invalid signatures'],
+    empty: ['red', 'No inputs'],
+    'signed?': ['yellow', 'Signed?'],
+  };
 
   // ------------------------------------------------------------------ verdict + stats
   function renderVerdict(el, model, a) {
@@ -111,7 +119,7 @@
     });
     // Outputs
     let cyOut = cyTop;
-    const outRows = outs.map((o, i) => ({ kind: o.isChange ? 'change' : (o.type === 'op_return' ? 'op_return' : (o.problems.some(p => p.level === 'danger') || ['nonstandard', 'witness_unknown', 'empty'].includes(o.type) ? 'danger' : 'external')), value: o.value, idx: i, label: `#${i} · ${btc(o.value)} · ${o.isChange ? 'change (yours)' : o.type === 'op_return' ? 'OP_RETURN' : 'external'} · ${o.address || o.spkClass.description}`, sub: o.address ? short(o.address, 12, 8) : o.spkClass.description }));
+    const outRows = outs.map((o, i) => ({ kind: o.isChange ? 'change' : (o.type === 'op_return' ? 'op_return' : (o.problems.some(p => p.level === 'danger') || ['nonstandard', 'witness_unknown', 'empty'].includes(o.type) ? 'danger' : 'external')), value: o.value, idx: i, label: `#${i} · ${btc(o.value)} · ${o.isChange ? 'change claim' : o.type === 'op_return' ? 'OP_RETURN' : 'external'} · ${o.address || o.spkClass.description}`, sub: o.address ? short(o.address, 12, 8) : o.spkClass.description }));
     if (feeRow) outRows.push({ kind: 'fee', value: model.fee, idx: null, label: `Miner fee · ${btc(model.fee)}`, sub: 'miner fee' });
     outRows.forEach((o, i) => {
       const t = outTh[i];
@@ -208,8 +216,9 @@
       if (inp.utxoSource) row('UTXO source', esc(inp.utxoSource) + (inp.psbt && inp.psbt.nonWitnessUtxo ? ` · previous tx ${inp.psbt.nonWitnessUtxo.size} B, ${inp.psbt.nonWitnessUtxo.outputs.length} outputs` : ''), true);
       row('Sequence', `0x${inp.sequence.toString(16).padStart(8, '0')} <span class="muted">${esc(seqDescription(inp.sequence))}</span>`);
       const sigLines = [];
-      for (const s of inp.signatures) sigLines.push(`<div><span class="chip green">${s.kind}</span> ${s.pubkey ? short(s.pubkey, 12, 8) : '(key path)'} · ${esc(Psbt.sighashName(s.sighash))}${s.leafHash ? ' · leaf ' + short(s.leafHash, 8, 6) : ''}</div>`);
-      if (!inp.signatures.length && inp.rawSignatures.length) for (const s of inp.rawSignatures) sigLines.push(`<div><span class="chip green">${s.kind}</span> ${short(s.sig, 12, 8)} · ${esc(Psbt.sighashName(s.sighash))}</div>`);
+      const sigNote = (s) => s.verified === true ? 'verified' : s.verified === false ? 'invalid' : 'not checked';
+      for (const s of inp.signatures) sigLines.push(`<div><span class="chip ${s.verified === false ? 'red' : s.verified === true ? 'green' : 'yellow'}">${s.kind}</span> <span class="muted">${sigNote(s)}</span> ${s.pubkey ? short(s.pubkey, 12, 8) : '(key path)'} · ${esc(Psbt.sighashName(s.sighash, { ecdsa: s.kind === 'ecdsa' }))}${s.leafHash ? ' · leaf ' + short(s.leafHash, 8, 6) : ''}</div>`);
+      if (!inp.signatures.length && inp.rawSignatures.length) for (const s of inp.rawSignatures) sigLines.push(`<div><span class="chip ${s.verified === false ? 'red' : s.verified === true ? 'green' : 'yellow'}">${s.kind}</span> <span class="muted">${sigNote(s)}</span> ${short(s.sig, 12, 8)} · ${esc(Psbt.sighashName(s.sighash, { ecdsa: s.kind === 'ecdsa' }))}</div>`);
       row('Signatures', `${inp.need === null ? `${inp.signatures.length} present (requirement unknown)` : `${inp.have} of ${inp.need} required`}${sigLines.length ? sigLines.join('') : ' <span class="muted">— none</span>'}`, true);
       if (inp.declaredSighash !== undefined) row('Declared sighash', esc(Psbt.sighashName(inp.declaredSighash)) + ` (0x${inp.declaredSighash.toString(16).padStart(2, '0')})`, true);
       if (p.bip32 && p.bip32.length) row('BIP32 derivation', p.bip32.map(d => `<div>[${d.fingerprint}] ${esc(d.pathStr)} → ${short(d.pubkey, 14, 8)}</div>`).join(''));
@@ -245,7 +254,7 @@
       if (o.address) row('Address', `${addrLink(model.network, o.address)}${copyBtn(o.address)}`);
       row('Script type', `${esc(o.spkClass.description)}`, true);
       if (o.type === 'op_return') row('Data', `${o.spkClass.dataText ? '<div>"' + esc(o.spkClass.dataText) + '"</div>' : ''}<div class="muted">${o.spkClass.data || '(none)'}</div>`);
-      row('Ownership', o.isChange ? `<span class="chip blue">change</span> derivation path matches an input key (fingerprint ${o.bip32.map(d => d.fingerprint).join(', ')})` : o.hasDerivation ? `<span class="chip yellow">derivation present</span> but master fingerprint ${o.bip32.map(d => d.fingerprint).join(', ')} does not match any input` : o.type === 'op_return' ? '<span class="chip purple">data</span>' : '<span class="chip green">external</span> no derivation info — verify this address', true);
+      row('Ownership', o.isChange ? `<span class="chip blue">change claim</span> fingerprint matches an input and the derivation public key matches this locking script. Ownership is not proven — confirm the address in your wallet.` : o.changeConfidence === 'mismatch' ? `<span class="chip yellow">not change</span> a derivation public key does not match this locking script` : o.hasDerivation ? `<span class="chip yellow">derivation present</span> but this output is not a confirmed change claim — verify the address` : o.type === 'op_return' ? '<span class="chip purple">data</span>' : '<span class="chip green">external</span> no derivation info — verify this address', true);
       if (o.bip32.length) row('BIP32 derivation', o.bip32.map(d => `<div>[${d.fingerprint}] ${esc(d.pathStr)} → ${short(d.pubkey || d.xonly, 14, 8)}</div>`).join(''));
       const p = o.psbt || {};
       if (p.tapInternalKey) row('Taproot internal key', p.tapInternalKey);
@@ -255,7 +264,7 @@
       const scripts = [scriptBlock('scriptPubKey', o.script, { info: o.spkClass })];
       if (o.redeemScript) scripts.push(scriptBlock('redeemScript', o.redeemScript, { info: Script.classifyInner(o.redeemScript, model.network) }));
       if (o.witnessScript) scripts.push(scriptBlock('witnessScript', o.witnessScript, { info: Script.classifyInner(o.witnessScript, model.network) }));
-      const chip = o.isChange ? '<span class="chip blue">change</span>' : o.type === 'op_return' ? '<span class="chip purple">OP_RETURN</span>' : ['nonstandard', 'witness_unknown', 'empty'].includes(o.type) ? '<span class="chip red">non-standard</span>' : '<span class="chip green">external</span>';
+      const chip = o.isChange ? '<span class="chip blue">change claim</span>' : o.type === 'op_return' ? '<span class="chip purple">OP_RETURN</span>' : ['nonstandard', 'witness_unknown', 'empty'].includes(o.type) ? '<span class="chip red">non-standard</span>' : '<span class="chip green">external</span>';
       return `<div class="card" data-idx="${o.index}"><div class="head"><span class="idx">#${o.index}</span>${chip}<span class="chip gray">${esc(Script.TYPE_LABELS[o.type] || o.type)}</span><span class="addr">${esc(o.address || o.spkClass.description)}</span>${o.problems.length ? `<span class="chip red">${o.problems.length} problem${o.problems.length === 1 ? '' : 's'}</span>` : ''}<span class="amt">${esc(btc(o.value))}</span><span class="caret">▶</span></div>
         <div class="body"><div class="kv">${kv.join('')}</div>${scripts.join('')}</div></div>`;
     }).join('');

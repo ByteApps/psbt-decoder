@@ -1,0 +1,17 @@
+{
+  "name": "psbt-decoder",
+  "private": true,
+  "description": "Client-side Bitcoin PSBT / raw transaction decoder (static GitHub Pages site). Tests only — no build step for the site.",
+  "scripts": {
+    "test": "node test/run-unit.js",
+    "test:unit": "node test/run-unit.js",
+    "test:e2e": "node test/e2e/pages.spec.js && node test/e2e/security.spec.js",
+    "test:all": "npm run test:unit && npm run test:e2e"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

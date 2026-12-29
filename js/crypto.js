@@ -133,5 +133,201 @@
     return sha256(buf);
   }
 
-  root.Crypto = { sha256, ripemd160, hash256, hash160, taggedHash };
+  // ---- secp256k1 verification (ECDSA + BIP340 Schnorr). Verify-only, no signing. ----
+  const FE = (1n << 256n) - (1n << 32n) - 977n;
+  const NN = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
+  const GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798n;
+  const GY = 0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8n;
+
+  function mod(a, m) { const r = a % m; return r >= 0n ? r : r + m; }
+  function modPow(b, e, m) {
+    let r = 1n;
+    b = mod(b, m);
+    while (e > 0n) {
+      if (e & 1n) r = mod(r * b, m);
+      b = mod(b * b, m);
+      e >>= 1n;
+    }
+    return r;
+  }
+  function modInv(a, m) {
+    a = mod(a, m);
+    if (a === 0n) return null;
+    return modPow(a, m - 2n, m);
+  }
+  function bytesToBig(b) {
+    let n = 0n;
+    for (let i = 0; i < b.length; i++) n = (n << 8n) | BigInt(b[i]);
+    return n;
+  }
+  function concatBytes(a, b) {
+    const out = new Uint8Array(a.length + b.length);
+    out.set(a, 0); out.set(b, a.length);
+    return out;
+  }
+  function jacFromAffine(x, y) { return { x, y, z: 1n }; }
+  const INF = { x: 0n, y: 1n, z: 0n };
+  function isInf(p) { return p.z === 0n; }
+  function jacDouble(p) {
+    if (isInf(p) || p.y === 0n) return INF;
+    const A = mod(p.x * p.x, FE);
+    const B = mod(p.y * p.y, FE);
+    const C = mod(B * B, FE);
+    const D = mod(2n * (mod((p.x + B) * (p.x + B), FE) - A - C), FE);
+    const E = mod(3n * A, FE);
+    const F = mod(E * E, FE);
+    const X = mod(F - 2n * D, FE);
+    const Y = mod(E * (D - X) - 8n * C, FE);
+    const Z = mod(2n * p.y * p.z, FE);
+    return { x: X, y: Y, z: Z };
+  }
+  function jacAdd(p, q) {
+    if (isInf(p)) return q;
+    if (isInf(q)) return p;
+    const Z1Z1 = mod(p.z * p.z, FE);
+    const Z2Z2 = mod(q.z * q.z, FE);
+    const U1 = mod(p.x * Z2Z2, FE);
+    const U2 = mod(q.x * Z1Z1, FE);
+    const S1 = mod(p.y * q.z * Z2Z2, FE);
+    const S2 = mod(q.y * p.z * Z1Z1, FE);
+    if (U1 === U2) {
+      if (S1 !== S2) return INF;
+      return jacDouble(p);
+    }
+    const H = mod(U2 - U1, FE);
+    const I = mod((2n * H) * (2n * H), FE);
+    const J = mod(H * I, FE);
+    const r = mod(2n * (S2 - S1), FE);
+    const V = mod(U1 * I, FE);
+    const X = mod(r * r - J - 2n * V, FE);
+    const Y = mod(r * (V - X) - 2n * S1 * J, FE);
+    const Z = mod(((p.z + q.z) * (p.z + q.z) - Z1Z1 - Z2Z2) * H, FE);
+    return { x: X, y: Y, z: Z };
+  }
+  function jacMul(p, k) {
+    let r = INF;
+    let a = p;
+    let n = k;
+    while (n > 0n) {
+      if (n & 1n) r = jacAdd(r, a);
+      a = jacDouble(a);
+      n >>= 1n;
+    }
+    return r;
+  }
+  function toAffine(p) {
+    if (isInf(p)) return null;
+    const zinv = modInv(p.z, FE);
+    const z2 = mod(zinv * zinv, FE);
+    const z3 = mod(z2 * zinv, FE);
+    return { x: mod(p.x * z2, FE), y: mod(p.y * z3, FE) };
+  }
+  function onCurve(x, y) {
+    if (x >= FE || y >= FE) return false;
+    return mod(y * y - x * x * x - 7n, FE) === 0n;
+  }
+  function liftXEven(x) {
+    if (x >= FE) return null;
+    const y2 = mod(x * x * x + 7n, FE);
+    let y = modPow(y2, (FE + 1n) / 4n, FE);
+    if (mod(y * y, FE) !== y2) return null;
+    if (y & 1n) y = FE - y;
+    return { x, y };
+  }
+  function parsePubkey(bytes) {
+    if (!bytes) return null;
+    if (bytes.length === 33 && (bytes[0] === 2 || bytes[0] === 3)) {
+      const x = bytesToBig(bytes.subarray(1));
+      if (x >= FE) return null;
+      const y2 = mod(x * x * x + 7n, FE);
+      let y = modPow(y2, (FE + 1n) / 4n, FE);
+      if (mod(y * y, FE) !== y2) return null;
+      const odd = (y & 1n) === 1n;
+      if (odd !== (bytes[0] === 3)) y = FE - y;
+      return { x, y };
+    }
+    if (bytes.length === 65 && bytes[0] === 4) {
+      const x = bytesToBig(bytes.subarray(1, 33));
+      const y = bytesToBig(bytes.subarray(33));
+      if (!onCurve(x, y)) return null;
+      return { x, y };
+    }
+    return null;
+  }
+  function parseDerSig(sig) {
+    if (!sig || sig.length < 8 || sig[0] !== 0x30) return null;
+    if (sig[1] !== sig.length - 2) return null;
+    let i = 2;
+    if (sig[i++] !== 0x02) return null;
+    const rlen = sig[i++];
+    if (!rlen || i + rlen > sig.length) return null;
+    if (sig[i] & 0x80) return null;
+    if (rlen > 1 && sig[i] === 0 && (sig[i + 1] & 0x80) === 0) return null;
+    const r = bytesToBig(sig.subarray(i, i + rlen)); i += rlen;
+    if (i >= sig.length || sig[i++] !== 0x02) return null;
+    if (i >= sig.length) return null;
+    const slen = sig[i++];
+    if (!slen || i + slen !== sig.length) return null;
+    if (sig[i] & 0x80) return null;
+    if (slen > 1 && sig[i] === 0 && (sig[i + 1] & 0x80) === 0) return null;
+    const s = bytesToBig(sig.subarray(i, i + slen));
+    if (r <= 0n || r >= NN || s <= 0n || s >= NN) return null;
+    return { r, s };
+  }
+
+  /** ECDSA verify. msg32 is 32 bytes; derSig is the DER blob without the sighash byte. */
+  function ecdsaVerify(msg32, derSig, pubkeyBytes) {
+    if (!msg32 || msg32.length !== 32) return false;
+    const Q = parsePubkey(pubkeyBytes);
+    const rs = parseDerSig(derSig);
+    if (!Q || !rs) return false;
+    const z = bytesToBig(msg32);
+    const w = modInv(rs.s, NN);
+    if (w === null) return false;
+    const u1 = mod(z * w, NN);
+    const u2 = mod(rs.r * w, NN);
+    const G = jacFromAffine(GX, GY);
+    const R = jacAdd(jacMul(G, u1), jacMul(jacFromAffine(Q.x, Q.y), u2));
+    const A = toAffine(R);
+    if (!A) return false;
+    return mod(A.x, NN) === rs.r;
+  }
+
+  /** BIP340 Schnorr verify. sig is 64 bytes; xonly is 32 bytes. msg is typically 32 bytes. */
+  function schnorrVerify(msg, sig, xonly) {
+    if (!sig || sig.length < 64 || !xonly || xonly.length !== 32 || !msg) return false;
+    const Ppt = liftXEven(bytesToBig(xonly));
+    if (!Ppt) return false;
+    const r = bytesToBig(sig.subarray(0, 32));
+    const s = bytesToBig(sig.subarray(32, 64));
+    if (r >= FE || s >= NN) return false;
+    const eHash = taggedHash('BIP0340/challenge', concatBytes(concatBytes(sig.subarray(0, 32), xonly), msg));
+    const e = mod(bytesToBig(eHash), NN);
+    const G = jacFromAffine(GX, GY);
+    const R = jacAdd(jacMul(G, s), jacMul(jacFromAffine(Ppt.x, Ppt.y), mod(-e, NN)));
+    const A = toAffine(R);
+    if (!A) return false;
+    if (A.y & 1n) return false;
+    return A.x === r;
+  }
+
+  /** BIP341 TapTweak: x-only output key from internal key and optional merkle root. */
+  function taprootOutputKey(internalXonly, merkleRoot) {
+    const internal = internalXonly && internalXonly.length === 32 ? internalXonly : null;
+    if (!internal) return null;
+    const Ppt = liftXEven(bytesToBig(internal));
+    if (!Ppt) return null;
+    const rootBytes = merkleRoot && merkleRoot.length ? merkleRoot : new Uint8Array(0);
+    const t = bytesToBig(taggedHash('TapTweak', concatBytes(internal, rootBytes)));
+    if (t >= NN) return null;
+    const Q = jacAdd(jacFromAffine(Ppt.x, Ppt.y), jacMul(jacFromAffine(GX, GY), t));
+    const A = toAffine(Q);
+    if (!A) return null;
+    const out = new Uint8Array(32);
+    let n = A.x;
+    for (let i = 31; i >= 0; i--) { out[i] = Number(n & 0xffn); n >>= 8n; }
+    return out;
+  }
+
+  root.Crypto = { sha256, ripemd160, hash256, hash160, taggedHash, ecdsaVerify, schnorrVerify, taprootOutputKey };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -84,6 +84,11 @@
   }
 
   function updateUtxoPanel(model) {
+    // Never expose the optional mempool/paste UTXO panel inside an embed (Dustpan).
+    if (embed) {
+      $('utxo-panel').style.display = 'none';
+      return;
+    }
     const missing = model.inputs.filter(i => i.value === null);
     $('utxo-panel').style.display = missing.length ? '' : 'none';
     $('fetchprev').disabled = !explorerBase();
@@ -106,6 +111,7 @@
   };
 
   $('fetchprev').onclick = async () => {
+    if (embed) return;
     if (!current || !lastBytes) return;
     const base = explorerBase();
     if (!base) { setUtxoStatus('No public explorer for this network.'); return; }
