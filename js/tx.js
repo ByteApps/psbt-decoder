@@ -150,7 +150,28 @@
 
   /** Shared sighash precomputes for many-input PSBTs (Dustpan-sized sweeps). */
   function createSighashCache() {
-    return { bip143Prevouts: null, bip143Sequence: null, bip143Outputs: null, tapPrevouts: null, tapAmounts: null, tapScripts: null, tapSequences: null, tapOutputs: null };
+    return {
+      bip143Prevouts: null, bip143Sequence: null, bip143Outputs: null,
+      tapPrevouts: null, tapAmounts: null, tapScripts: null, tapSequences: null, tapOutputs: null,
+      stats: {
+        bip143Prevouts: { hit: 0, miss: 0 }, bip143Sequence: { hit: 0, miss: 0 }, bip143Outputs: { hit: 0, miss: 0 },
+        tapPrevouts: { hit: 0, miss: 0 }, tapAmounts: { hit: 0, miss: 0 }, tapScripts: { hit: 0, miss: 0 },
+        tapSequences: { hit: 0, miss: 0 }, tapOutputs: { hit: 0, miss: 0 },
+      },
+    };
+  }
+
+  function cachedHash(cache, key, compute) {
+    if (!cache) return compute();
+    const st = cache.stats && cache.stats[key];
+    if (cache[key]) {
+      if (st) st.hit++;
+      return cache[key];
+    }
+    const v = compute();
+    cache[key] = v;
+    if (st) st.miss++;
+    return v;
   }
 
   /** BIP143 signature hash. prevouts[i] = {value, script}. scriptCode is the BIP143 scriptCode. */
@@ -162,25 +183,13 @@
     let hashSequence = new Uint8Array(32);
     let hashOutputs = new Uint8Array(32);
     if (!acp) {
-      if (cache && cache.bip143Prevouts) hashPrevouts = cache.bip143Prevouts;
-      else {
-        hashPrevouts = Crypto.hash256(Bytes.concat(...tx.inputs.map(serOutpoint)));
-        if (cache) cache.bip143Prevouts = hashPrevouts;
-      }
+      hashPrevouts = cachedHash(cache, 'bip143Prevouts', () => Crypto.hash256(Bytes.concat(...tx.inputs.map(serOutpoint))));
     }
     if (!acp && base !== 2 && base !== 3) {
-      if (cache && cache.bip143Sequence) hashSequence = cache.bip143Sequence;
-      else {
-        hashSequence = Crypto.hash256(Bytes.concat(...tx.inputs.map(i => Bytes.u32le(i.sequence))));
-        if (cache) cache.bip143Sequence = hashSequence;
-      }
+      hashSequence = cachedHash(cache, 'bip143Sequence', () => Crypto.hash256(Bytes.concat(...tx.inputs.map(i => Bytes.u32le(i.sequence)))));
     }
     if (base !== 2 && base !== 3) {
-      if (cache && cache.bip143Outputs) hashOutputs = cache.bip143Outputs;
-      else {
-        hashOutputs = Crypto.hash256(Bytes.concat(...tx.outputs.map(serOutput)));
-        if (cache) cache.bip143Outputs = hashOutputs;
-      }
+      hashOutputs = cachedHash(cache, 'bip143Outputs', () => Crypto.hash256(Bytes.concat(...tx.outputs.map(serOutput))));
     } else if (base === 3 && nIn < tx.outputs.length) {
       hashOutputs = Crypto.hash256(serOutput(tx.outputs[nIn]));
     }
@@ -217,17 +226,14 @@
     parts.push(Bytes.u32le(tx.version >>> 0));
     parts.push(Bytes.u32le(tx.locktime));
     if (!acp) {
-      let hp = cache && cache.tapPrevouts, ha = cache && cache.tapAmounts, hs = cache && cache.tapScripts, hq = cache && cache.tapSequences;
-      if (!hp) { hp = Crypto.sha256(Bytes.concat(...tx.inputs.map(serOutpoint))); if (cache) cache.tapPrevouts = hp; }
-      if (!ha) { ha = Crypto.sha256(Bytes.concat(...prevouts.map(p => Bytes.u64le(p.value)))); if (cache) cache.tapAmounts = ha; }
-      if (!hs) { hs = Crypto.sha256(Bytes.concat(...prevouts.map(p => serScript(p.script)))); if (cache) cache.tapScripts = hs; }
-      if (!hq) { hq = Crypto.sha256(Bytes.concat(...tx.inputs.map(i => Bytes.u32le(i.sequence)))); if (cache) cache.tapSequences = hq; }
+      const hp = cachedHash(cache, 'tapPrevouts', () => Crypto.sha256(Bytes.concat(...tx.inputs.map(serOutpoint))));
+      const ha = cachedHash(cache, 'tapAmounts', () => Crypto.sha256(Bytes.concat(...prevouts.map(p => Bytes.u64le(p.value)))));
+      const hs = cachedHash(cache, 'tapScripts', () => Crypto.sha256(Bytes.concat(...prevouts.map(p => serScript(p.script)))));
+      const hq = cachedHash(cache, 'tapSequences', () => Crypto.sha256(Bytes.concat(...tx.inputs.map(i => Bytes.u32le(i.sequence)))));
       parts.push(hp, ha, hs, hq);
     }
     if (base !== 2 && base !== 3) {
-      let ho = cache && cache.tapOutputs;
-      if (!ho) { ho = Crypto.sha256(Bytes.concat(...tx.outputs.map(serOutput))); if (cache) cache.tapOutputs = ho; }
-      parts.push(ho);
+      parts.push(cachedHash(cache, 'tapOutputs', () => Crypto.sha256(Bytes.concat(...tx.outputs.map(serOutput)))));
     }
     const spendType = (leafHash ? 2 : 0) + (annex ? 1 : 0);
     parts.push(Uint8Array.of(spendType));

@@ -74,7 +74,7 @@ node test/test-security.js   # change claims, signature verification, sighash 0,
 node test/test-verify.js     # BIP340 Schnorr vectors + positive ECDSA vectors
 node test/test-fixtures-verify.js  # valid + tampered fixtures per spend type
 node test/test-sig-hardening.js    # no false-invalids on incomplete/unsupported spends
-node test/test-verify-perf.js      # ~200 / ~1000 input verification timing
+node test/test-verify-perf.js      # sighash cache hit counts + valid multi-input verify
 
 # E2E (serves the tree under /psbt-decoder/ like GitHub Pages; needs Playwright Chromium)
 npm install                  # devDependency only — not required to view the site

@@ -172,7 +172,30 @@ out['taproot_signed'] = ps4.to_string()
 out['taproot_signed_tampered'] = tamper_sig_in_psbt(out['taproot_signed'], kind='tap')
 
 # ---------------------------------------------------------------------------
-# 6. Traps / edge
+# 6. Multi-input P2WPKH (valid signatures — cache / verify regression)
+# ---------------------------------------------------------------------------
+N_MULTI = 8
+multi_keys = [key(f"m/84h/0h/0h/0/{i}") for i in range(N_MULTI)]
+multi_ptxs = []
+multi_vins = []
+for i, k in enumerate(multi_keys):
+    p = prev_tx(script.p2wpkh(k), 100_000, prev=bytes([i]) * 32)
+    multi_ptxs.append(p)
+    multi_vins.append(TransactionInput(p.txid(), 0, sequence=0xfffffffd))
+multi_tx = Transaction(
+    vin=multi_vins,
+    vout=[TransactionOutput(N_MULTI * 100_000 - 2_000, script.p2wpkh(ec.PrivateKey(b'\x09' * 32).get_public_key()))],
+    locktime=0,
+)
+multi_ps = PSBT(multi_tx)
+for i, k in enumerate(multi_keys):
+    multi_ps.inputs[i].witness_utxo = multi_ptxs[i].vout[0]
+    multi_ps.inputs[i].bip32_derivations[k.get_public_key()] = DerivationPath(fp, bip32.parse_path(f"m/84h/0h/0h/0/{i}"))
+assert multi_ps.sign_with(root) == N_MULTI
+out['p2wpkh_multi8_signed'] = multi_ps.to_string()
+
+# ---------------------------------------------------------------------------
+# 7. Traps / edge
 # ---------------------------------------------------------------------------
 tx5 = Transaction(vin=[TransactionInput(ptx.txid(), 0)], vout=[TransactionOutput(10_000, script.p2wpkh(ec.PrivateKey(b'\x03'*32).get_public_key()))])
 ps5 = PSBT(tx5)

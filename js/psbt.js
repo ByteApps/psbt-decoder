@@ -531,6 +531,7 @@
       inp.signaturesVerified = sigs.length ? (bad ? false : (unchecked ? null : true)) : null;
     }
     model.signaturesVerified = !any ? null : (anyBad ? false : (anyUnchecked ? null : true));
+    model.sighashCacheStats = cache.stats;
   }
 
   function buildModel(parsed, kind, network, opts = {}) {
