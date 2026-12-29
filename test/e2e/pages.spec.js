@@ -35,7 +35,17 @@ const EXAMPLE_TX = fs.readFileSync(path.join(__dirname, '../example1.hex'), 'utf
     {
       const page = await context.newPage();
       const errors = [];
+      const csp = [];
       page.on('pageerror', (e) => errors.push(String(e)));
+      page.on('console', (msg) => {
+        if (/Content Security Policy|CSP/i.test(msg.text())) csp.push(msg.text());
+      });
+      await page.addInitScript(() => {
+        window.__cspViolations = [];
+        document.addEventListener('securitypolicyviolation', (e) => {
+          window.__cspViolations.push(e.violatedDirective + ' ' + e.blockedURI);
+        });
+      });
       const resp = await page.goto(pagesBase, { waitUntil: 'networkidle' });
       eq('pages status', resp.status(), 200);
       ok('title', /PSBT Decoder/.test(await page.title()));
@@ -58,6 +68,67 @@ const EXAMPLE_TX = fs.readFileSync(path.join(__dirname, '../example1.hex'), 'utf
       ok('stats visible', await page.locator('#stats').isVisible());
       ok('flow visible', await page.locator('#flow').isVisible());
       ok('no page errors', errors.length === 0);
+      const viol = await page.evaluate(() => window.__cspViolations || []);
+      ok('no CSP violations on decode', viol.length === 0 && csp.length === 0);
+      // Inline style="display:none" on #results must apply before decode; after decode JS clears it.
+      await page.close();
+    }
+
+    // Initial page: #results stays hidden (inline style must not be blocked)
+    {
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        window.__cspViolations = [];
+        document.addEventListener('securitypolicyviolation', (e) => {
+          window.__cspViolations.push(e.violatedDirective + ' ' + e.blockedURI);
+        });
+      });
+      await page.goto(pagesBase, { waitUntil: 'networkidle' });
+      const hidden = await page.locator('#results').evaluate((el) => getComputedStyle(el).display === 'none');
+      ok('results hidden before decode', hidden);
+      const viol = await page.evaluate(() => window.__cspViolations || []);
+      ok('no CSP violations on initial load', viol.length === 0);
+      await page.close();
+    }
+
+    // Dustpan online embed: sandbox without allow-same-origin
+    {
+      const page = await context.newPage();
+      const wrapper = `<!doctype html><iframe id="dec" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" src="${pagesBase}?embed=1#${EXAMPLE_PSBT}"></iframe>`;
+      await page.setContent(wrapper, { waitUntil: 'networkidle' });
+      const frame = page.frames().find((f) => f !== page.mainFrame());
+      ok('dustpan iframe present', !!frame);
+      if (frame) {
+        await frame.waitForSelector('#verdict', { timeout: 8000 });
+        const text = await frame.locator('#verdict').innerText();
+        ok('dustpan sandbox embed decoded', /structural|Review|Do not|sign/i.test(text));
+        const viol = await frame.evaluate(() => window.__cspViolations || []);
+        ok('dustpan sandbox no CSP violations', viol.length === 0);
+      }
+      await page.close();
+    }
+
+    // Dustpan offline-style srcdoc: CSS and JS inlined (no external files)
+    {
+      const page = await context.newPage();
+      const html = fs.readFileSync(path.join(__dirname, '../../index.html'), 'utf8');
+      const css = fs.readFileSync(path.join(__dirname, '../../css/style.css'), 'utf8');
+      const jsNames = ['crypto', 'bytes', 'encoding', 'script', 'tx', 'psbt', 'analysis', 'ui', 'app'];
+      let doc = html.replace('<link rel="stylesheet" href="css/style.css">', `<style>\n${css}\n</style>`);
+      for (const name of jsNames) {
+        const js = fs.readFileSync(path.join(__dirname, '../../js', name + '.js'), 'utf8');
+        doc = doc.replace(`<script src="js/${name}.js"></script>`, `<script>\n${js}\n</script>`);
+      }
+      // Force embed the way the offline bootstrap does
+      doc = doc.replace('<body>', '<body class="embed">');
+      await page.setContent(`<!doctype html><iframe id="dec" sandbox="allow-scripts"></iframe>`, { waitUntil: 'domcontentloaded' });
+      await page.evaluate((srcdoc) => { document.getElementById('dec').srcdoc = srcdoc; }, doc);
+      const frame = page.frameLocator('#dec');
+      await frame.locator('#decode').waitFor({ timeout: 8000 });
+      await frame.locator('#input').fill(EXAMPLE_PSBT);
+      await frame.locator('#decode').click();
+      await frame.locator('#results').waitFor({ state: 'visible', timeout: 8000 });
+      ok('offline srcdoc decode works', true);
       await page.close();
     }
 
