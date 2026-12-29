@@ -1,4 +1,4 @@
-// Playwright e2e: standalone decode + GitHub Pages /psbt-decoder/ subpath + embed chrome.
+// Playwright e2e: standalone decode + byteapps.com /psbt-decoder/ subpath + Dustpan embed chrome.
 // Network to mempool.space is aborted (mocked/blocked) so CI stays offline-safe.
 'use strict';
 const { chromium } = require('playwright');
@@ -31,7 +31,7 @@ const EXAMPLE_TX = fs.readFileSync(path.join(__dirname, '../example1.hex'), 'utf
   });
 
   try {
-    // --- Subpath (GitHub Pages layout)
+    // --- Subpath (byteapps.com/psbt-decoder/ and dustpan.byteapps.com/psbt-decoder/)
     {
       const page = await context.newPage();
       const errors = [];
@@ -60,6 +60,8 @@ const EXAMPLE_TX = fs.readFileSync(path.join(__dirname, '../example1.hex'), 'utf
         return scripts.length >= 9 && scripts.every(s => s.src.includes('/psbt-decoder/js/'));
       });
       ok('js under subpath', jsOk);
+      const sourceHref = await page.locator('footer a').getAttribute('href');
+      eq('footer source repo', sourceHref, 'https://github.com/ByteApps/psbt-decoder');
       await page.fill('#input', EXAMPLE_PSBT);
       await page.click('#decode');
       await page.waitForSelector('#results', { state: 'visible' });

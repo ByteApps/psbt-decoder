@@ -1,6 +1,6 @@
 # PSBT Decoder
 
-**Live: https://objsal.github.io/psbt-decoder/**
+**Live: https://byteapps.com/psbt-decoder/**
 
 ![PSBT Decoder showing the verdict, stats, and money-flow diagram for a 7-input / 6-output PSBT](docs/screenshot.png)
 
@@ -44,12 +44,12 @@ Paste a PSBT / transaction and press **Decode** (or ⌘/Ctrl+Enter). "Example PS
 
 ## Security notes
 
-- The app never sends data anywhere on its own. The only network access is the optional **Fetch from mempool.space** button (which reveals the input txids of the transaction you are inspecting) and explorer links, both only on your click. That panel is hidden in `?embed=1` mode (used by Dustpan).
+- The app never sends data anywhere on its own. The only network access is the optional **Fetch from mempool.space** button (which reveals the input txids of the transaction you are inspecting) and explorer links, both only on your click. That panel is hidden in `?embed=1` mode (used by [Dustpan](https://dustpan.byteapps.com/)).
 - Signatures are verified with in-page ECDSA (legacy, BIP143) and BIP340 Schnorr for common spend types (P2PKH, P2WPKH, P2SH-P2WPKH, P2WSH, P2TR key-path) when prevouts include everything those hashes need, and — for single-key types — when the signing public key is the one the locking script commits to. A signature is reported **invalid** only in that fully supported case. Incomplete or unsupported spends (missing redeem/witness script, Taproot script-path, annex, `OP_CODESEPARATOR`, unusual sighash flags, unknown types) are **not checked**, never false-invalid. Shared sighash fields are cached so large multi-input PSBTs stay responsive.
 - A change label is an **unverified claim**: the output’s derivation fingerprint matches an input, and the claimed public key matches the locking script. Taproot outputs without BIP371 `tap_internal_key` (and without a parseable key-path tweak) stay unknown rather than a mismatch warning. This decoder has no wallet, so it cannot prove the key belongs to the signer.
 - ECDSA sighash type `0` is treated as **danger**. `SIGHASH_DEFAULT` (0) is valid only for Taproot/Schnorr.
-- There is no Content-Security-Policy meta tag on this page. A `style-src 'self'` policy would block the inline `style` attributes the UI uses, `frame-ancestors` is ignored in a meta tag, and Dustpan’s offline build inlines this HTML/CSS/JS into a sandboxed `srcdoc` where a decoder CSP would also apply.
-- Dustpan loads the decoder with `?embed=1` and the transaction in the URL hash (online) or by inlining the page (offline). This repo does not implement a `postMessage` load listener.
+- There is no Content-Security-Policy meta tag on this page. A `style-src 'self'` policy would block the inline `style` attributes the UI uses, `frame-ancestors` is ignored in a meta tag, and Dustpan’s offline build inlines this HTML/CSS/JS into a sandboxed `srcdoc` where a decoder CSP would also apply. Framing is therefore controlled by the host (standalone Pages on `byteapps.com`, or Dustpan), not by this page.
+- Dustpan ([https://dustpan.byteapps.com/](https://dustpan.byteapps.com/), [ByteApps/dustpan](https://github.com/ByteApps/dustpan)) embeds this decoder from a relative `psbt-decoder/` path on that origin (pinned submodule) with `?embed=1` and the transaction in the URL hash (online), or by inlining the page (offline). This repo does not implement a `postMessage` load listener.
 - "No structural problems found" means the data is internally consistent — it can **not** tell you whether the external addresses are the ones you intend to pay. Always verify destinations and amounts yourself.
 - A raw (non-PSBT) transaction carries no UTXO information, so the fee and change cannot be verified from it alone — supply the previous transactions via the Input amounts panel (standalone only).
 
@@ -93,7 +93,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push 
 | Job | What it runs |
 |-----|----------------|
 | **Unit tests** | `node test/run-unit.js` — all `test/test-*.js` suites |
-| **E2E (Pages subpath + embed)** | Playwright against a local server that mirrors `https://objsal.github.io/psbt-decoder/` (`/psbt-decoder/` prefix); outside network is aborted |
+| **E2E (Pages subpath + embed)** | Playwright against a local server that mirrors `https://byteapps.com/psbt-decoder/` (`/psbt-decoder/` prefix, same layout Dustpan uses at `psbt-decoder/` on `dustpan.byteapps.com`); outside network is aborted |
 | **All checks passed** | Gate job that succeeds only when every required suite above succeeded (fails if any needed job failed, was cancelled, or was skipped) |
 
 The workflow uses a read-only `GITHUB_TOKEN`, no secrets, no `pull_request_target`, and pins third-party actions by commit SHA. There are no path filters — every change runs the full gate.

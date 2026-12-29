@@ -1,5 +1,6 @@
-// Tiny static file server for e2e. Serves the repo under /psbt-decoder/ (GitHub Pages layout)
-// and also at / for convenience. No directory listing.
+// Tiny static file server for e2e. Serves the repo under /psbt-decoder/ (byteapps.com Pages
+// layout, and the relative path Dustpan uses on dustpan.byteapps.com) and also at / for
+// convenience. No directory listing. No CNAME — org Pages inherit byteapps.com.
 'use strict';
 const http = require('http');
 const fs = require('fs');

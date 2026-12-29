@@ -73,7 +73,7 @@ function decodeFixture(name) {
   ok('checks escaped', !/<img onerror/.test(checks.innerHTML) && /&lt;img/.test(checks.innerHTML));
 }
 
-// Static page: relative assets (GitHub Pages /psbt-decoder/ subpath)
+// Static page: relative assets (byteapps.com /psbt-decoder/ and dustpan.byteapps.com/psbt-decoder/)
 {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssLinks = [...html.matchAll(/href="([^"]+\.css)"/g)].map(m => m[1]);
@@ -88,6 +88,14 @@ function decodeFixture(name) {
   ok('network select', html.includes('id="network"'));
   ok('no CSP unsafe-eval', !/unsafe-eval/.test(html));
   ok('no meta CSP (Dustpan srcdoc inlines CSS/JS)', !/Content-Security-Policy/.test(html));
+  ok('no frame-ancestors meta (host controls framing)', !/frame-ancestors/.test(html));
+  ok('footer points at ByteApps repo', /href="https:\/\/github\.com\/ByteApps\/psbt-decoder"/.test(html));
+  ok('no ObjSal repo link in HTML', !/github\.com\/ObjSal\//.test(html));
+  ok('no CNAME (org Pages inherit byteapps.com)', !fs.existsSync(path.join(ROOT, 'CNAME')));
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  ok('README live URL is byteapps.com/psbt-decoder/', /https:\/\/byteapps\.com\/psbt-decoder\//.test(readme));
+  ok('README has no objsal.github.io live URL', !/objsal\.github\.io/.test(readme));
+  ok('README mentions dustpan.byteapps.com embed', /dustpan\.byteapps\.com/.test(readme));
 }
 
 // Embed CSS hides chrome and the optional UTXO/mempool panel (Dustpan embeds).
