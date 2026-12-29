@@ -32,12 +32,6 @@
     return SIGHASH_NAMES[t] || `unknown (0x${t.toString(16)})`;
   };
 
-  /** Account-level BIP32 key (fingerprint + path prefix). Not used as ownership proof. */
-  function bip32AccountKey(fingerprint, path) {
-    if (!path || path.length < 2) return null;
-    return fingerprint + '|' + path.slice(0, -2).join('/');
-  }
-
   function xonlyHex(keyHex) {
     if (!keyHex) return null;
     if (keyHex.length === 64) return keyHex;
@@ -69,17 +63,18 @@
     }
     if (t === 'p2pk') return keyHex === out.spkClass.pubkey;
     if (t === 'p2tr') {
+      // BIP371 stores tap_internal_key / tap_tree / tap_bip32 on outputs.
+      // tapMerkleRoot is an INPUT field — do not invent one for outputs.
       const xo = xonlyHex(keyHex);
       if (!xo) return false;
       if (xo === out.spkClass.hash) return true;
       const internal = out.psbt && out.psbt.tapInternalKey;
-      if (internal) {
-        const merkle = out.psbt.tapMerkleRoot ? Bytes.hexToBytes(out.psbt.tapMerkleRoot) : new Uint8Array(0);
-        const tweaked = Crypto.taprootOutputKey(Bytes.hexToBytes(internal), merkle);
-        if (tweaked && Bytes.bytesToHex(tweaked) === out.spkClass.hash && (xo === internal || xo === Bytes.bytesToHex(tweaked))) return true;
-        return false;
-      }
-      return false;
+      if (!internal) return null; // cannot check without BIP371 tap_internal_key
+      if (out.psbt.tapTree) return null; // script tree present — merkle not computed here
+      const tweaked = Crypto.taprootOutputKey(Bytes.hexToBytes(internal), new Uint8Array(0));
+      if (!tweaked) return null;
+      if (Bytes.bytesToHex(tweaked) !== out.spkClass.hash) return false;
+      return xo === internal || xo === Bytes.bytesToHex(tweaked);
     }
     if (t === 'p2sh') {
       if (!out.redeemScript) return null;
@@ -357,6 +352,27 @@
     return model.inputs.map(i => i.utxo ? { value: i.value, script: i.utxo.script } : null);
   }
 
+  const ECDSA_SIGHASH_OK = new Set([1, 2, 3, 0x81, 0x82, 0x83]);
+  const SCHNORR_SIGHASH_OK = new Set([0, 1, 2, 3, 0x81, 0x82, 0x83]);
+
+  function scriptHasCodeSeparator(script) {
+    if (!script) return false;
+    for (const t of Script.disassemble(script)) if (t.op === 0xab) return true;
+    return false;
+  }
+
+  /** Split a Taproot witness into key-path / script-path (+ optional annex). */
+  function splitTapWitness(witness) {
+    if (!witness || !witness.length) return { path: 'empty', items: [], annex: null };
+    const items = witness.slice();
+    let annex = null;
+    if (items.length >= 2 && items[items.length - 1].length && items[items.length - 1][0] === 0x50) {
+      annex = items.pop();
+    }
+    if (items.length >= 2) return { path: 'script', items, annex };
+    return { path: 'key', items, annex };
+  }
+
   function recoverRawPubkey(inp, sig) {
     if (sig.pubkey) return sig.pubkey;
     const w = inp.witness || [];
@@ -371,71 +387,135 @@
     return null;
   }
 
+  /**
+   * Whether the signing public key is the one this input's locking script commits to.
+   * true / false when checkable; null when incomplete.
+   */
+  function pubkeyCommitsToInput(pkHex, inp) {
+    if (!pkHex || !inp || !inp.spend) return null;
+    const pk = bytesFromHex(pkHex);
+    if (!pk) return false;
+    const t = inp.spend.type;
+    const h = hex(Crypto.hash160(pk));
+    if (t === 'p2wpkh') return !!(inp.spkClass && h === inp.spkClass.hash);
+    if (t === 'p2pkh') return !!(inp.spkClass && h === inp.spkClass.hash);
+    if (t === 'p2pk') return pkHex === (inp.spkClass && inp.spkClass.pubkey);
+    if (t === 'p2sh-p2wpkh') {
+      if (!inp.redeemScript) return null;
+      const inner = Script.classifyInner(inp.redeemScript, inp.network);
+      return inner.type === 'p2wpkh' && h === inner.hash;
+    }
+    if (t === 'p2wsh' || t === 'p2sh-p2wsh') {
+      if (!inp.witnessScript) return null;
+      return hex(inp.witnessScript).includes(pkHex);
+    }
+    if (t === 'p2sh') {
+      if (!inp.redeemScript) return null;
+      return hex(inp.redeemScript).includes(pkHex);
+    }
+    if (t === 'p2tr') {
+      const xo = xonlyHex(pkHex);
+      return !!(inp.spkClass && xo && xo === inp.spkClass.hash);
+    }
+    return null;
+  }
+
   /** @returns {true|false|null} true valid, false invalid, null could not check */
-  function verifySignature(model, inp, sig, prevouts) {
+  function verifySignature(model, inp, sig, prevouts, cache) {
+    try {
+      return verifySignatureInner(model, inp, sig, prevouts, cache);
+    } catch (e) {
+      // Malformed / unexpected data must never escape the verifier.
+      return null;
+    }
+  }
+
+  function verifySignatureInner(model, inp, sig, prevouts, cache) {
     const sigBytes = bytesFromHex(sig.sig);
-    if (!sigBytes) return false;
-    const taproot = sig.kind === 'schnorr' || (inp.spend && inp.spend.taproot);
+    if (!sigBytes) return null;
+    const spend = inp.spend ? inp.spend.type : '';
+    const taproot = sig.kind === 'schnorr' || spend === 'p2tr' || (inp.spend && inp.spend.taproot);
+
+    // ECDSA type 0 is never a valid SIGHASH_DEFAULT — report invalid when we see it on an ECDSA sig.
     if (sig.kind === 'ecdsa' && sig.sighash === 0) return false;
 
     if (taproot) {
-      if (sigBytes.length !== 64 && sigBytes.length !== 65) return false;
-      const msg = Tx.sighashTaproot(model.tx, inp.index, sig.sighash, prevouts, {
-        leafHash: sig.leafHash ? bytesFromHex(sig.leafHash) : null,
-      });
+      if (!SCHNORR_SIGHASH_OK.has(sig.sighash)) return null;
+      if (sigBytes.length !== 64 && sigBytes.length !== 65) return null;
+      if (!inp.utxo || !prevouts || prevouts.some(p => !p)) return null;
+
+      // Script-path and annex: only verify key-path without annex. Anything else is not checked.
+      if (sig.leafHash || (sig.tapKeyPath === false)) return null;
+      const wit = inp.witness || (inp.psbt && inp.psbt.finalScriptWitness) || null;
+      if (wit && wit.length) {
+        const split = splitTapWitness(wit);
+        if (split.path === 'script') return null;
+        if (split.annex) return null; // annex changes the sighash; leave unchecked rather than false-invalid
+      }
+      if (!inp.spkClass || inp.spkClass.type !== 'p2tr') return null;
+
+      const msg = Tx.sighashTaproot(model.tx, inp.index, sig.sighash, prevouts, { cache });
       if (!msg) return null;
-      let xonly = null;
-      if (sig.tapKeyPath || !sig.leafHash) xonly = inp.spkClass && inp.spkClass.hash;
-      else xonly = sig.pubkey;
-      const xo = bytesFromHex(xonly);
+      const xo = bytesFromHex(inp.spkClass.hash);
       if (!xo || xo.length !== 32) return null;
       return Crypto.schnorrVerify(msg, sigBytes.subarray(0, 64), xo);
     }
 
-    if (sigBytes.length < 9) return false;
+    if (!ECDSA_SIGHASH_OK.has(sig.sighash)) return null;
+    if (sigBytes.length < 9) return null;
     const der = sigBytes.subarray(0, sigBytes.length - 1);
+
+    // Only the spend types we fully implement. No guessing branch.
+    const supported = new Set(['p2pkh', 'p2pk', 'p2wpkh', 'p2sh-p2wpkh', 'p2wsh', 'p2sh-p2wsh', 'p2sh', 'multisig']);
+    if (!supported.has(spend)) return null;
+
+    if (spend === 'p2sh' && !inp.redeemScript) return null;
+    if ((spend === 'p2wsh' || spend === 'p2sh-p2wsh') && !inp.witnessScript) return null;
+    if ((spend === 'p2wpkh' || spend === 'p2sh-p2wpkh' || spend === 'p2wsh' || spend === 'p2sh-p2wsh') && (!inp.utxo || prevouts.some(p => !p))) return null;
+    if ((spend === 'p2pkh' || spend === 'p2pk' || spend === 'multisig' || spend === 'p2sh') && !inp.utxo) return null;
+
     const pkHex = recoverRawPubkey(inp, sig);
+    if (!pkHex) return null;
+    const commits = pubkeyCommitsToInput(pkHex, inp);
+    if (commits === null) return null;
+    if (commits === false) return false; // wrong key for this locking script
+
     const pk = bytesFromHex(pkHex);
     if (!pk) return null;
-    const spend = inp.spend ? inp.spend.type : '';
+
+    let scriptCode = null;
     let msg = null;
     if (spend === 'p2wpkh' || spend === 'p2sh-p2wpkh') {
-      if (!inp.utxo) return null;
-      const code = Tx.p2wpkhScriptCode(Crypto.hash160(pk));
-      msg = Tx.sighashBip143(model.tx, inp.index, code, sig.sighash, prevouts);
-      if (!msg) return null;
+      scriptCode = Tx.p2wpkhScriptCode(Crypto.hash160(pk));
+      msg = Tx.sighashBip143(model.tx, inp.index, scriptCode, sig.sighash, prevouts, cache);
     } else if (spend === 'p2wsh' || spend === 'p2sh-p2wsh') {
-      if (!inp.witnessScript) return null;
-      msg = Tx.sighashBip143(model.tx, inp.index, inp.witnessScript, sig.sighash, prevouts);
-      if (!msg) return null;
-    } else if (spend === 'p2pkh' || spend === 'p2pk' || spend === 'p2sh' || spend === 'multisig') {
-      let scriptCode = inp.utxo ? inp.utxo.script : null;
-      if ((spend === 'p2sh') && inp.redeemScript) scriptCode = inp.redeemScript;
-      if (!scriptCode) return null;
+      scriptCode = inp.witnessScript;
+      if (scriptHasCodeSeparator(scriptCode)) return null;
+      msg = Tx.sighashBip143(model.tx, inp.index, scriptCode, sig.sighash, prevouts, cache);
+    } else if (spend === 'p2pkh' || spend === 'p2pk' || spend === 'multisig') {
+      scriptCode = inp.utxo.script;
+      if (scriptHasCodeSeparator(scriptCode)) return null;
       msg = Tx.sighashLegacy(model.tx, inp.index, scriptCode, sig.sighash);
-      if (!msg) return false;
-    } else {
-      // Unknown spend: try segwit v0 if UTXO looks like witness, else legacy if we have a script.
-      if (inp.utxo && inp.spend && inp.spend.segwit) {
-        const code = inp.witnessScript || Tx.p2wpkhScriptCode(Crypto.hash160(pk));
-        msg = Tx.sighashBip143(model.tx, inp.index, code, sig.sighash, prevouts);
-        if (!msg) return null;
-      } else if (inp.utxo) {
-        msg = Tx.sighashLegacy(model.tx, inp.index, inp.redeemScript || inp.utxo.script, sig.sighash);
-      } else return null;
+    } else if (spend === 'p2sh') {
+      scriptCode = inp.redeemScript;
+      if (scriptHasCodeSeparator(scriptCode)) return null;
+      msg = Tx.sighashLegacy(model.tx, inp.index, scriptCode, sig.sighash);
     }
+    if (!msg) return null;
     return Crypto.ecdsaVerify(msg, der, pk);
   }
 
   function verifyModelSignatures(model) {
     const prevouts = prevoutList(model);
+    const cache = Tx.createSighashCache();
     let any = false, anyBad = false, anyUnchecked = false;
     for (const inp of model.inputs) {
+      inp.network = model.network;
       const sigs = inp.signatures.length ? inp.signatures : inp.rawSignatures;
       let bad = false, unchecked = false;
       for (const s of sigs) {
         any = true;
-        s.verified = verifySignature(model, inp, s, prevouts);
+        s.verified = verifySignature(model, inp, s, prevouts, cache);
         if (s.verified === false) { bad = true; anyBad = true; }
         else if (s.verified == null) { unchecked = true; anyUnchecked = true; }
       }
@@ -658,5 +738,5 @@
     return model;
   }
 
-  root.Psbt = { MAGIC, isPsbt, parsePsbt, buildModel, prevoutsFromTxs, prevoutsFromExplorer, sighashName, SIGHASH_NAMES, bip32AccountKey, GLOBAL_TYPES, INPUT_TYPES, OUTPUT_TYPES };
+  root.Psbt = { MAGIC, isPsbt, parsePsbt, buildModel, prevoutsFromTxs, prevoutsFromExplorer, sighashName, SIGHASH_NAMES, GLOBAL_TYPES, INPUT_TYPES, OUTPUT_TYPES };
 })(typeof window !== 'undefined' ? window : globalThis);

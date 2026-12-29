@@ -45,8 +45,8 @@ Paste a PSBT / transaction and press **Decode** (or ⌘/Ctrl+Enter). "Example PS
 ## Security notes
 
 - The app never sends data anywhere on its own. The only network access is the optional **Fetch from mempool.space** button (which reveals the input txids of the transaction you are inspecting) and explorer links, both only on your click. That panel is hidden in `?embed=1` mode (used by Dustpan).
-- Signatures are verified with in-page ECDSA (legacy, BIP143) and BIP340 Schnorr checks for common spend types (P2PKH, P2WPKH, P2SH-P2WPKH, P2WSH, P2TR) when the PSBT or supplied prevouts include the data those hashes need. Invalid signatures are flagged as danger and the input is not shown as cleanly signed. If prevout data is missing, the page says the signatures could not be checked rather than warning on every signed transaction.
-- A change label is an **unverified claim**: the output’s derivation fingerprint matches an input, and the claimed public key matches the locking script. This decoder has no wallet, so it cannot prove the key belongs to the signer. Fingerprints and BIP32 paths are attacker-controlled metadata.
+- Signatures are verified with in-page ECDSA (legacy, BIP143) and BIP340 Schnorr for common spend types (P2PKH, P2WPKH, P2SH-P2WPKH, P2WSH, P2TR key-path) when prevouts include everything those hashes need, and — for single-key types — when the signing public key is the one the locking script commits to. A signature is reported **invalid** only in that fully supported case. Incomplete or unsupported spends (missing redeem/witness script, Taproot script-path, annex, `OP_CODESEPARATOR`, unusual sighash flags, unknown types) are **not checked**, never false-invalid. Shared sighash fields are cached so large multi-input PSBTs stay responsive.
+- A change label is an **unverified claim**: the output’s derivation fingerprint matches an input, and the claimed public key matches the locking script. Taproot outputs without BIP371 `tap_internal_key` (and without a parseable key-path tweak) stay unknown rather than a mismatch warning. This decoder has no wallet, so it cannot prove the key belongs to the signer.
 - ECDSA sighash type `0` is treated as **danger**. `SIGHASH_DEFAULT` (0) is valid only for Taproot/Schnorr.
 - There is no Content-Security-Policy meta tag on this page. A `style-src 'self'` policy would block the inline `style` attributes the UI uses, `frame-ancestors` is ignored in a meta tag, and Dustpan’s offline build inlines this HTML/CSS/JS into a sandboxed `srcdoc` where a decoder CSP would also apply.
 - Dustpan loads the decoder with `?embed=1` and the transaction in the URL hash (online) or by inlining the page (offline). This repo does not implement a `postMessage` load listener.
@@ -71,7 +71,10 @@ node test/test-fixtures.js   # fixtures generated with embit (signed, multisig, 
 node test/test-analysis.js   # security-check / verdict coverage
 node test/test-ui.js         # UI renderers + static HTML/CSS (relative assets for Pages)
 node test/test-security.js   # change claims, signature verification, sighash 0, embed constraints
-node test/test-verify.js     # BIP340 Schnorr vector + ECDSA reject
+node test/test-verify.js     # BIP340 Schnorr vectors + positive ECDSA vectors
+node test/test-fixtures-verify.js  # valid + tampered fixtures per spend type
+node test/test-sig-hardening.js    # no false-invalids on incomplete/unsupported spends
+node test/test-verify-perf.js      # ~200 / ~1000 input verification timing
 
 # E2E (serves the tree under /psbt-decoder/ like GitHub Pages; needs Playwright Chromium)
 npm install                  # devDependency only — not required to view the site

@@ -148,8 +148,13 @@
     return Crypto.hash256(Bytes.concat(ser, Bytes.u32le(hashType >>> 0)));
   }
 
+  /** Shared sighash precomputes for many-input PSBTs (Dustpan-sized sweeps). */
+  function createSighashCache() {
+    return { bip143Prevouts: null, bip143Sequence: null, bip143Outputs: null, tapPrevouts: null, tapAmounts: null, tapScripts: null, tapSequences: null, tapOutputs: null };
+  }
+
   /** BIP143 signature hash. prevouts[i] = {value, script}. scriptCode is the BIP143 scriptCode. */
-  function sighashBip143(tx, nIn, scriptCode, hashType, prevouts) {
+  function sighashBip143(tx, nIn, scriptCode, hashType, prevouts, cache) {
     if (!prevouts || prevouts.length !== tx.inputs.length || prevouts.some(p => !p)) return null;
     const base = hashType & 0x1f;
     const acp = hashType & 0x80;
@@ -157,13 +162,25 @@
     let hashSequence = new Uint8Array(32);
     let hashOutputs = new Uint8Array(32);
     if (!acp) {
-      hashPrevouts = Crypto.hash256(Bytes.concat(...tx.inputs.map(serOutpoint)));
+      if (cache && cache.bip143Prevouts) hashPrevouts = cache.bip143Prevouts;
+      else {
+        hashPrevouts = Crypto.hash256(Bytes.concat(...tx.inputs.map(serOutpoint)));
+        if (cache) cache.bip143Prevouts = hashPrevouts;
+      }
     }
     if (!acp && base !== 2 && base !== 3) {
-      hashSequence = Crypto.hash256(Bytes.concat(...tx.inputs.map(i => Bytes.u32le(i.sequence))));
+      if (cache && cache.bip143Sequence) hashSequence = cache.bip143Sequence;
+      else {
+        hashSequence = Crypto.hash256(Bytes.concat(...tx.inputs.map(i => Bytes.u32le(i.sequence))));
+        if (cache) cache.bip143Sequence = hashSequence;
+      }
     }
     if (base !== 2 && base !== 3) {
-      hashOutputs = Crypto.hash256(Bytes.concat(...tx.outputs.map(serOutput)));
+      if (cache && cache.bip143Outputs) hashOutputs = cache.bip143Outputs;
+      else {
+        hashOutputs = Crypto.hash256(Bytes.concat(...tx.outputs.map(serOutput)));
+        if (cache) cache.bip143Outputs = hashOutputs;
+      }
     } else if (base === 3 && nIn < tx.outputs.length) {
       hashOutputs = Crypto.hash256(serOutput(tx.outputs[nIn]));
     }
@@ -185,7 +202,7 @@
 
   /**
    * BIP341 taproot signature hash.
-   * opts: { annex, leafHash, codesep }
+   * opts: { annex, leafHash, codesep, cache }
    * hashType 0 is SIGHASH_DEFAULT (treated as ALL).
    */
   function sighashTaproot(tx, nIn, hashType, prevouts, opts = {}) {
@@ -194,18 +211,23 @@
     const acp = hashType & 0x80;
     const annex = opts.annex || null;
     const leafHash = opts.leafHash || null;
+    const cache = opts.cache || null;
     const parts = [];
     parts.push(Uint8Array.of(0x00, hashType & 0xff));
     parts.push(Bytes.u32le(tx.version >>> 0));
     parts.push(Bytes.u32le(tx.locktime));
     if (!acp) {
-      parts.push(Crypto.sha256(Bytes.concat(...tx.inputs.map(serOutpoint))));
-      parts.push(Crypto.sha256(Bytes.concat(...prevouts.map(p => Bytes.u64le(p.value)))));
-      parts.push(Crypto.sha256(Bytes.concat(...prevouts.map(p => serScript(p.script)))));
-      parts.push(Crypto.sha256(Bytes.concat(...tx.inputs.map(i => Bytes.u32le(i.sequence)))));
+      let hp = cache && cache.tapPrevouts, ha = cache && cache.tapAmounts, hs = cache && cache.tapScripts, hq = cache && cache.tapSequences;
+      if (!hp) { hp = Crypto.sha256(Bytes.concat(...tx.inputs.map(serOutpoint))); if (cache) cache.tapPrevouts = hp; }
+      if (!ha) { ha = Crypto.sha256(Bytes.concat(...prevouts.map(p => Bytes.u64le(p.value)))); if (cache) cache.tapAmounts = ha; }
+      if (!hs) { hs = Crypto.sha256(Bytes.concat(...prevouts.map(p => serScript(p.script)))); if (cache) cache.tapScripts = hs; }
+      if (!hq) { hq = Crypto.sha256(Bytes.concat(...tx.inputs.map(i => Bytes.u32le(i.sequence)))); if (cache) cache.tapSequences = hq; }
+      parts.push(hp, ha, hs, hq);
     }
     if (base !== 2 && base !== 3) {
-      parts.push(Crypto.sha256(Bytes.concat(...tx.outputs.map(serOutput))));
+      let ho = cache && cache.tapOutputs;
+      if (!ho) { ho = Crypto.sha256(Bytes.concat(...tx.outputs.map(serOutput))); if (cache) cache.tapOutputs = ho; }
+      parts.push(ho);
     }
     const spendType = (leafHash ? 2 : 0) + (annex ? 1 : 0);
     parts.push(Uint8Array.of(spendType));
@@ -236,5 +258,5 @@
     return Bytes.concat(Uint8Array.of(0x76, 0xa9, 0x14), hash160, Uint8Array.of(0x88, 0xac));
   }
 
-  root.Tx = { parseTx, serializeTx, parseWitnessStack, sighashLegacy, sighashBip143, sighashTaproot, p2wpkhScriptCode };
+  root.Tx = { parseTx, serializeTx, parseWitnessStack, sighashLegacy, sighashBip143, sighashTaproot, p2wpkhScriptCode, createSighashCache };
 })(typeof window !== 'undefined' ? window : globalThis);
