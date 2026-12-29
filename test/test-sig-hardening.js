@@ -270,10 +270,10 @@ function oneIn({ spkHex, valueIn = 100000n, valueOut = 99000n, entries }) {
   isInvalid('tapKeySig 65B 0x00', psbt(TR, tapKeySig(s00)));
   isInvalid('tapKeySig 65B 0x00, no prevout', psbt(null, tapKeySig(s00)));
   isInvalid('tap final 65B 0x00', psbt(TR, finalWitness(s00)));
-  isInvalid('tap final 65B 0x00, no prevout', psbt(null, finalWitness(s00)));
+  isUnchecked('tap final 65B 0x00, no prevout', psbt(null, finalWitness(s00)));
   isInvalid('tap final 65B 0x00 + annex', psbt(TR, finalWitness(s00, '50010203')));
   isInvalid('tap raw tx 65B 0x00', raw(TR, '', [s00]));
-  isInvalid('tap raw tx 65B 0x00, no prevout', raw(null, '', [s00]));
+  isUnchecked('tap raw tx 65B 0x00, no prevout', raw(null, '', [s00]));
   isInvalid('good tapKeySig + 65B 0x00 final', psbt(TR, tapKeySig(s64), finalWitness(s00)));
   isInvalid('65B 0x00 in both: one message', psbt(TR, tapKeySig(s00), finalWitness(s00)));
   isInvalid('real fixture + 0x00', (() => {
@@ -366,6 +366,114 @@ function oneIn({ spkHex, valueIn = 100000n, valueOut = 99000n, entries }) {
     isInvalid(name + ' same signature twice', m('', a, a));
     isUnchecked(name + ' final one signature short', m('', a));
   }
+
+  // --- Final data that cannot satisfy a standard script, with nothing else vouching for the input ---
+  const wsh = (script) => '0020' + h(Crypto.sha256(b(script)));
+  const sh = (script) => 'a914' + h(Crypto.hash160(b(script))) + '87';
+  const analysis = (m) => Analysis.analyze(m);
+  const texts = (m) => analysis(m).checks.map(c => c.title + ' ' + c.detail).join('\n');
+  const isRejected = (name, m, why, have = 0) => {
+    isInvalid(name, m);
+    ok(name + ': says a node rejects it', m.inputs[0].problems.some(p => p.level === 'danger' && /node would reject/.test(p.text) && why.test(p.text)));
+    eq(name + ': signatures present', m.inputs[0].have, have);
+    eq(name + ': verdict', analysis(m).verdict, 'danger');
+  };
+  // Not verified, and says so without a danger, a clean verdict or a complaint about data that is there
+  const isWarned = (name, m) => {
+    isUnchecked(name, m);
+    ok(name + ': warned', m.inputs[0].problems.some(p => p.level === 'warn' && /could not be verified/.test(p.text)));
+    eq(name + ': verdict', analysis(m).verdict, 'caution');
+    ok(name + ': does not blame missing UTXO data', !/Missing UTXO data/.test(texts(m)));
+    ok(name + ': no script missing warning', !/script information missing/.test(texts(m)));
+    ok(name + ': does not claim signatures are there', !/required (number of )?signatures\.|signatures verified/.test(texts(m)));
+  };
+  const isClean = (name, m) => {
+    isValid(name, m);
+    ok(name + ': no script missing warning', !/script information missing/.test(texts(m)));
+    ok(name + ': all signatures present', m.inputs[0].need !== null && m.inputs[0].have === m.inputs[0].need);
+  };
+
+  isRejected('p2wpkh zero-item witness', psbt(WPKH, finalWitness()), /witness is empty/);
+  isRejected('p2wpkh signature in scriptSig', psbt(WPKH, finalScriptSig(push(sig) + push(K1))), /witness is empty and the signature is in the scriptSig, which is the wrong place/);
+  isRejected('p2wpkh signature in scriptSig, raw tx', raw(WPKH, push(sig) + push(K1), []), /wrong place/);
+  isRejected('p2wpkh junk signature', psbt(WPKH, finalWitness('deadbeef', K1)), /not a signature/);
+  isRejected('p2wpkh empty signature', psbt(WPKH, finalWitness('', K1)), /signature is empty/);
+  isRejected('p2wpkh extra item', psbt(WPKH, finalWitness(sig, K1, K1)), /not one signature and one public key/);
+  isRejected('p2wpkh good witness + scriptSig', psbt(WPKH, finalWitness(sig, K1), finalScriptSig('51')), /empty scriptSig/, 1);
+  isRejected('p2pkh empty scriptSig', psbt('76a914' + h160(K1) + '88ac', finalScriptSig('')), /scriptSig is empty/);
+  isRejected('p2wsh wrong script', psbt(wsh(ws), finalWitness('', '51')), /does not end with the script/);
+  isRejected('p2tr empty witness', psbt(TR, finalWitness()), /witness is empty/);
+  isRejected('p2tr key path wrong size', psbt(TR, finalWitness('deadbeef')), /64 or 65 bytes/);
+  ok('partial verified + misplaced final: names the reason', psbt(WPKH, good, finalScriptSig(push(sig) + push(K1))).inputs[0].problems.some(p => p.level === 'warn' && /wrong place/.test(p.text)));
+  isWarned('p2wpkh unusual sighash', psbt(WPKH, finalWitness(sig.slice(0, -2) + '40', K1)));
+  isWarned('p2wpkh unparseable final witness', psbt(WPKH, kv(8, NONE, b('05'))));
+  ok('no prevout: info blames missing UTXO data', /Missing UTXO data/.test(texts(raw(null, '', [sig, K1]))));
+  { // Old blocks hold spends today's relay rules refuse: never call those invalid.
+    const spk = '76a914' + h160(K1) + '88ac', s = signEcdsa(Tx.sighashLegacy(tx, 0, b(spk), 1), D1);
+    isWarned('p2pkh with an extra stack item', raw(spk, '51' + push(s) + push(K1), []));
+    isWarned('p2pkh with an extra DER-shaped item', raw(spk, push('300602010102010101') + push(s) + push(K1), []));
+  }
+
+  // --- A lone 65-byte witness item without the prevout can be a P2WSH script ---
+  const script65 = '40' + '07'.repeat(63) + '00';
+  isUnchecked('65B script, raw tx, no prevout', raw(null, '', [script65]));
+  isUnchecked('65B script, final, no prevout', psbt(null, finalWitness(script65)));
+  ok('65B ending 0x00, no prevout: still pointed out', raw(null, '', [s00]).inputs[0].problems.some(p => /BIP341/.test(p.text)));
+  isInvalid('tap final 65B 0x00 + annex, no prevout', psbt(null, finalWitness(s00, '50010203')));
+
+  // --- Scripts recovered from the final data: finalizers strip the PSBT fields, raw txs have none ---
+  const NEST = '0014' + h160(K1);
+  const nestSig = e143(D1, Tx.p2wpkhScriptCode(Crypto.hash160(b(K1))), sh(NEST));
+  const pd1 = (x) => '4c' + push(x);
+  const both = (name, check, spk, scriptSig, witness, ...rest) => {
+    check(name + ' final', psbt(spk, ...(scriptSig ? [finalScriptSig(scriptSig)] : []), ...(witness.length ? [finalWitness(...witness)] : [])), ...rest);
+    check(name + ' raw tx', raw(spk, scriptSig, witness), ...rest);
+  };
+  both('p2sh-p2wpkh', isClean, sh(NEST), push(NEST), [nestSig, K1]);
+  both('p2sh-p2wpkh corrupted', isInvalid, sh(NEST), push(NEST), [corrupt(nestSig), K1]);
+  {
+    const [a, c] = [D1, D3].map(d => e143(d, b(ws), program));
+    both('p2wsh', isClean, program, '', ['', a, c, ws]);
+    both('p2wsh corrupted', isInvalid, program, '', ['', a, corrupt(c), ws]);
+    both('p2wsh one signature short', isRejected, program, '', ['', a, ws], /too few items/, 1);
+    both('p2wsh non-empty dummy', isRejected, program, '', ['01', a, c, ws], /CHECKMULTISIG/, 2);
+    both('p2sh-p2wsh', isClean, sh(program), push(program), ['', a, c, ws]);
+    both('p2sh-p2wsh PUSHDATA1', isRejected, sh(program), pd1(program), ['', a, c, ws], /one direct push/, 2);
+    const [la, lc] = [D1, D3].map(d => signEcdsa(Tx.sighashLegacy(tx, 0, b(ws), 1), d));
+    both('p2sh multisig', isClean, sh(ws), '00' + push(la) + push(lc) + pd1(ws), []);
+    both('p2sh multisig corrupted', isInvalid, sh(ws), '00' + push(la) + push(corrupt(lc)) + pd1(ws), []);
+    both('p2sh wrong redeem script', isRejected, sh(ws), '00' + push(la) + push(lc) + push('51'), [], /redeem script/);
+  }
+  both('p2sh-p2wpkh PUSHDATA1', isRejected, sh(NEST), pd1(NEST), [nestSig, K1], /one direct push/, 1);
+  isRejected('p2sh-p2wpkh PUSHDATA1, redeem field kept', psbt(sh(NEST), kv(4, NONE, b(NEST)), finalScriptSig(pd1(NEST)), finalWitness(nestSig, K1)), /one direct push/, 1);
+  { // Key hash inside the script: the partial signature is checkable, the final layout is not
+    const pkh = '76a914' + h160(K1) + '88ac', s = e143(D1, b(pkh), wsh(pkh));
+    isValid('p2wsh pkh partial', psbt(wsh(pkh), kv(5, NONE, b(pkh)), partialSig(K1, s)));
+    isWarned('p2wsh pkh final', psbt(wsh(pkh), finalWitness(s, K1, pkh)));
+    isUnchecked('p2wsh pkh partial + final, script field stripped', psbt(wsh(pkh), partialSig(K1, s), finalWitness(s, K1, pkh)));
+  }
+
+  // --- DER-shaped data ending 0x00 is an ECDSA type 0 signature only where a signature goes ---
+  const der0 = '300602010102010100';
+  const dropScript = '75' + push(K1) + 'ac';
+  both('p2wsh dropped DER-shaped argument', isWarned, wsh(dropScript), '', [e143(D1, b(dropScript), wsh(dropScript)), der0, dropScript]);
+  both('p2tr dropped DER-shaped argument', isWarned, TR, '', [der0, '7551', control]);
+  isUnchecked('p2tr dropped DER-shaped argument, no prevout', raw(null, '', [der0, '7551', control]));
+  eq('p2wsh custom script: requirement unknown', raw(wsh(dropScript), '', [sig, der0, dropScript]).inputs[0].need, null);
+  eq('p2tr witness: never ecdsa', psbt(TR, finalWitness(der0, '7551', control)).inputs[0].rawSignatures.length, 0);
+  for (const [name, m] of [['p2wsh', psbt(wsh(dropScript), finalWitness(sig, der0, dropScript))], ['p2wsh, no prevout', raw(null, '', [sig, der0, dropScript])], ['p2tr', psbt(TR, finalWitness(der0, '7551', control))]]) {
+    ok(name + ' dropped argument: no type 0 danger', !/type 0/.test(analysis(m).checks.filter(c => c.level === 'danger').map(c => c.title + c.detail).join()));
+  }
+  const t0 = (x) => x.slice(0, -2) + '00';
+  const P2PKH = '76a914' + h160(K1) + '88ac';
+  const legacySig = signEcdsa(Tx.sighashLegacy(tx, 0, b(P2PKH), 1), D1);
+  const [m1, m3] = [D1, D3].map(d => e143(d, b(ws), program));
+  isInvalid('type 0 p2wpkh partial', psbt(WPKH, partialSig(K1, t0(sig))));
+  both('type 0 p2wpkh', isInvalid, WPKH, '', [t0(sig), K1]);
+  both('type 0 p2pkh', isInvalid, P2PKH, push(t0(legacySig)) + push(K1), []);
+  both('type 0 p2sh-p2wpkh', isInvalid, sh(NEST), push(NEST), [t0(nestSig), K1]);
+  both('type 0 p2wsh multisig', isInvalid, program, '', ['', m1, t0(m3), ws]);
+  isUnchecked('type 0 shape without the prevout', raw(null, '', [t0(sig), K1]));
 }
 
 exit();

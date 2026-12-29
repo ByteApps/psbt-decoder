@@ -221,7 +221,7 @@
       // Final signatures are what gets broadcast: list them next to partial ones unless identical.
       const listed = (r) => inp.signatures.some(s => s.sig === r.sig && s.verified === r.verified);
       for (const s of inp.rawSignatures.filter(r => !listed(r))) sigLines.push(`<div><span class="chip ${s.verified === false ? 'red' : s.verified === true ? 'green' : 'yellow'}">${s.kind}</span> <span class="muted">${sigNote(s)}</span> ${short(s.sig, 12, 8)} · ${esc(Psbt.sighashName(s.sighash, { ecdsa: s.kind === 'ecdsa' }))}</div>`);
-      row('Signatures', `${inp.need === null ? `${inp.signatures.length} present (requirement unknown)` : `${inp.have} of ${inp.need} required`}${sigLines.length ? sigLines.join('') : ' <span class="muted">— none</span>'}`, true);
+      row('Signatures', `${inp.need === null ? `${inp.have} present (requirement unknown)` : `${inp.have} of ${inp.need} required`}${sigLines.length ? sigLines.join('') : ' <span class="muted">— none</span>'}`, true);
       if (inp.declaredSighash !== undefined) row('Declared sighash', esc(Psbt.sighashName(inp.declaredSighash)) + ` (0x${inp.declaredSighash.toString(16).padStart(2, '0')})`, true);
       if (p.bip32 && p.bip32.length) row('BIP32 derivation', p.bip32.map(d => `<div>[${d.fingerprint}] ${esc(d.pathStr)} → ${short(d.pubkey, 14, 8)}</div>`).join(''));
       if (p.tapBip32 && p.tapBip32.length) row('Taproot derivation', p.tapBip32.map(d => `<div>[${d.fingerprint}] ${esc(d.pathStr)} → ${short(d.xonly, 14, 8)}${d.leafHashes.length ? ` (${d.leafHashes.length} leaf hash${d.leafHashes.length === 1 ? '' : 'es'})` : ''}</div>`).join(''));
