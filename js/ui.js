@@ -218,7 +218,9 @@
       const sigLines = [];
       const sigNote = (s) => s.verified === true ? 'verified' : s.verified === false ? 'invalid' : 'not checked';
       for (const s of inp.signatures) sigLines.push(`<div><span class="chip ${s.verified === false ? 'red' : s.verified === true ? 'green' : 'yellow'}">${s.kind}</span> <span class="muted">${sigNote(s)}</span> ${s.pubkey ? short(s.pubkey, 12, 8) : '(key path)'} · ${esc(Psbt.sighashName(s.sighash, { ecdsa: s.kind === 'ecdsa' }))}${s.leafHash ? ' · leaf ' + short(s.leafHash, 8, 6) : ''}</div>`);
-      if (!inp.signatures.length && inp.rawSignatures.length) for (const s of inp.rawSignatures) sigLines.push(`<div><span class="chip ${s.verified === false ? 'red' : s.verified === true ? 'green' : 'yellow'}">${s.kind}</span> <span class="muted">${sigNote(s)}</span> ${short(s.sig, 12, 8)} · ${esc(Psbt.sighashName(s.sighash, { ecdsa: s.kind === 'ecdsa' }))}</div>`);
+      // Final signatures are what gets broadcast: list them next to partial ones unless identical.
+      const listed = (r) => inp.signatures.some(s => s.sig === r.sig && s.verified === r.verified);
+      for (const s of inp.rawSignatures.filter(r => !listed(r))) sigLines.push(`<div><span class="chip ${s.verified === false ? 'red' : s.verified === true ? 'green' : 'yellow'}">${s.kind}</span> <span class="muted">${sigNote(s)}</span> ${short(s.sig, 12, 8)} · ${esc(Psbt.sighashName(s.sighash, { ecdsa: s.kind === 'ecdsa' }))}</div>`);
       row('Signatures', `${inp.need === null ? `${inp.signatures.length} present (requirement unknown)` : `${inp.have} of ${inp.need} required`}${sigLines.length ? sigLines.join('') : ' <span class="muted">— none</span>'}`, true);
       if (inp.declaredSighash !== undefined) row('Declared sighash', esc(Psbt.sighashName(inp.declaredSighash)) + ` (0x${inp.declaredSighash.toString(16).padStart(2, '0')})`, true);
       if (p.bip32 && p.bip32.length) row('BIP32 derivation', p.bip32.map(d => `<div>[${d.fingerprint}] ${esc(d.pathStr)} → ${short(d.pubkey, 14, 8)}</div>`).join(''));

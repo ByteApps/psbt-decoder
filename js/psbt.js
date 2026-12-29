@@ -228,6 +228,7 @@
           default: inp.unknown.push({ type: e.type, typeName: e.typeName, key: hex(e.keyData), value: hex(e.value) });
         }
       } catch (err) {
+        if (e.type === 0x07 || e.type === 0x08) inp.finalUnparsed = true;
         warnings.push(`Input #${index}: could not parse ${e.typeName}: ${err.message}`);
       }
     }
@@ -277,6 +278,40 @@
       }
     }
     return sigs;
+  }
+
+  const NO_BYTES = new Uint8Array(0);
+  const isSchnorrLen = (d) => d.length === 64 || d.length === 65;
+
+  /**
+   * How many signatures a tapscript takes when every stack item it reads is a signature
+   * (single key, CHECKSIGVERIFY chains, CHECKSIGADD k-of-n, optional timelocks), else null.
+   */
+  function tapscriptSigCount(script) {
+    const shape = Script.disassemble(script).map(t => {
+      if (t.error) return '?';
+      if (t.data && t.data.length === 32) return 'K';
+      if (t.num !== undefined || (t.data && t.data.length <= 5)) return 'N';
+      return { 0xac: 'S', 0xad: 'V', 0xba: 'A', 0xb1: 'L', 0xb2: 'L', 0x75: 'D', 0x69: 'D', 0x9c: 'Q' }[t.op] || '?';
+    }).join('');
+    return /^(?:NLD|KV)*KS(?:(?:KA)*NQ)?$/.test(shape) ? shape.split('K').length - 1 : null;
+  }
+
+  /**
+   * Signatures of a final Taproot witness, or null when the items cannot be told to be signatures.
+   * By position, not by looks: a control block, script or preimage can also be 64/65 bytes long, and
+   * a real signature can look like a public key or DER. Works without the prevout, because a P2WSH
+   * script starting with an annex (0x50) or control block (0xc0/0xc1) byte can never be spent.
+   */
+  function findTaprootSignatures(witness, scriptSig, spkClass) {
+    if (!witness.length || scriptSig.length || (spkClass && spkClass.type !== 'p2tr')) return null;
+    const make = (d, extra) => ({ kind: 'schnorr', sig: hex(d), sighash: d.length === 65 ? d[64] : 0, ...extra });
+    const { path, items } = splitTapWitness(witness);
+    if (path === 'key') return isSchnorrLen(items[0]) ? [make(items[0], { tapKeyPath: true })] : null;
+    const control = items[items.length - 1], args = items.slice(0, -2);
+    if (control.length < 33 || (control.length - 33) % 32 !== 0 || (control[0] & 0xfe) !== 0xc0) return null;
+    if (tapscriptSigCount(items[items.length - 2]) !== args.length) return null;
+    return args.filter(isSchnorrLen).map(d => make(d, { tapScriptPath: true }));
   }
 
   /** Work out how an input is going to be spent, from scriptPubKey + redeem/witness scripts. */
@@ -380,9 +415,10 @@
     if ((t === 'p2wpkh' || t === 'p2sh-p2wpkh') && w.length >= 2 && Script.isPubkey(w[1])) return hex(w[1]);
     if (t === 'p2pkh' && inp.scriptSig) {
       const pushes = Script.disassemble(inp.scriptSig).filter(x => x.data);
-      const pk = pushes.find(x => Script.isPubkey(x.data));
-      if (pk) return hex(pk.data);
+      const pk = pushes[pushes.length - 1]; // P2PKH hashes the top stack item
+      if (pk && Script.isPubkey(pk.data)) return hex(pk.data);
     }
+    if (t === 'p2pk' && inp.spkClass && inp.spkClass.pubkey) return inp.spkClass.pubkey;
     if ((t === 'p2tr' || (inp.spend && inp.spend.taproot)) && inp.spkClass && inp.spkClass.hash) return inp.spkClass.hash;
     return null;
   }
@@ -420,6 +456,60 @@
     return null;
   }
 
+  /**
+   * Check that a final scriptSig/witness has exactly the items its spend type needs.
+   * @returns {null|{sigs: number, pubkeys?: string[]}} null when it does not, or when the script is
+   * not one we fully understand. `pubkeys` (script order) is set when the final data does not say
+   * which key made which signature.
+   */
+  function finalLayout(inp) {
+    if (!inp.utxo || !inp.spkClass || !inp.spend) return null;
+    const w = inp.witness || [];
+    const tokens = Script.disassemble(inp.scriptSig || NO_BYTES);
+    if (!tokens.every(t => t.data && !t.error)) return null;
+    const ss = tokens.map(t => t.data);
+    const t = inp.spend.type;
+    const same = (a, b) => !!a && !!b && Bytes.equal(a, b);
+
+    const sigAndKey = (items) => items.length === 2 && Script.isDERSig(items[0]) && Script.isPubkey(items[1]) ? { sigs: 1 } : null;
+    const scriptSpend = (items, script) => {
+      const inner = Script.classifyInner(script, inp.network);
+      if (inner.type === 'p2pk') return items.length === 1 && Script.isDERSig(items[0]) ? { sigs: 1, pubkeys: [inner.pubkey] } : null;
+      if (inner.type !== 'multisig' || script[script.length - 1] !== 0xae) return null;
+      const [dummy, ...sigs] = items;
+      if (!dummy || dummy.length || sigs.length !== inner.m || !sigs.every(Script.isDERSig)) return null;
+      return { sigs: inner.m, pubkeys: inner.pubkeys };
+    };
+    // P2SH-wrapped SegWit: the scriptSig is exactly one push of the redeem script.
+    const wrapped = () => ss.length === 1 && same(ss[0], inp.redeemScript) && hex(Crypto.hash160(ss[0])) === inp.spkClass.hash;
+    const witnessScriptSpend = (program) => {
+      const script = w[w.length - 1];
+      return same(script, inp.witnessScript) && hex(Crypto.sha256(script)) === program ? scriptSpend(w.slice(0, -1), script) : null;
+    };
+
+    switch (t) {
+      case 'p2wpkh': return ss.length ? null : sigAndKey(w);
+      case 'p2sh-p2wpkh': return wrapped() ? sigAndKey(w) : null;
+      case 'p2wsh': return ss.length ? null : witnessScriptSpend(inp.spkClass.hash);
+      case 'p2sh-p2wsh': return wrapped() ? witnessScriptSpend(Script.classifyInner(ss[0], inp.network).hash) : null;
+      case 'p2tr': {
+        const split = splitTapWitness(w);
+        return !ss.length && split.path === 'key' && !split.annex && isSchnorrLen(split.items[0]) ? { sigs: 1 } : null;
+      }
+    }
+    if (w.length) return null;
+    switch (t) {
+      case 'p2pkh': return sigAndKey(ss);
+      case 'p2pk': return ss.length === 1 && Script.isDERSig(ss[0]) ? { sigs: 1 } : null;
+      case 'multisig': return scriptSpend(ss, inp.utxo.script);
+      case 'p2sh': {
+        const script = ss[ss.length - 1];
+        return same(script, inp.redeemScript) && hex(Crypto.hash160(script)) === inp.spkClass.hash ? scriptSpend(ss.slice(0, -1), script) : null;
+      }
+      default: return null;
+    }
+  }
+
   /** @returns {true|false|null} true valid, false invalid, null could not check */
   function verifySignature(model, inp, sig, prevouts, cache) {
     try {
@@ -430,9 +520,19 @@
     }
   }
 
+  /**
+   * BIP341: SIGHASH_DEFAULT is only ever the 64-byte form, so 65 bytes ending in 0x00 is invalid
+   * whatever it signs. Only for items known to be Taproot signatures: a bare 65-byte push may be data.
+   */
+  function isExplicitDefaultSchnorr(sig) {
+    if (sig.kind !== 'schnorr' || !(sig.tapKeyPath || sig.tapScriptPath || sig.leafHash !== undefined)) return false;
+    return sig.sig.length === 130 && sig.sig.endsWith('00');
+  }
+
   function verifySignatureInner(model, inp, sig, prevouts, cache) {
     const sigBytes = bytesFromHex(sig.sig);
     if (!sigBytes) return null;
+    if (isExplicitDefaultSchnorr(sig)) return false; // needs no prevout
     const spend = inp.spend ? inp.spend.type : '';
     const taproot = sig.kind === 'schnorr' || spend === 'p2tr' || (inp.spend && inp.spend.taproot);
 
@@ -445,7 +545,7 @@
       if (!inp.utxo || !prevouts || prevouts.some(p => !p)) return null;
 
       // Script-path and annex: only verify key-path without annex. Anything else is not checked.
-      if (sig.leafHash || (sig.tapKeyPath === false)) return null;
+      if (sig.leafHash !== undefined || sig.tapScriptPath || (sig.tapKeyPath === false)) return null;
       const wit = inp.witness || (inp.psbt && inp.psbt.finalScriptWitness) || null;
       if (wit && wit.length) {
         const split = splitTapWitness(wit);
@@ -505,30 +605,63 @@
     return Crypto.ecdsaVerify(msg, der, pk);
   }
 
+  /**
+   * Verify what the final scriptSig/witness carries, on its own: which key signed comes from the
+   * final data or the script, never from a partialSig.
+   * @returns {boolean} true when it is complete and every signature in it verified
+   */
+  function verifyFinal(model, inp, prevouts, cache) {
+    const raws = inp.rawSignatures;
+    const layout = finalLayout(inp);
+    const fits = !!layout && layout.sigs === raws.length;
+    if (!fits || !layout.pubkeys) {
+      for (const s of raws) s.verified = verifySignature(model, inp, s, prevouts, cache);
+    } else {
+      // Like OP_CHECKMULTISIG: signatures must follow the key order, each key used at most once.
+      let next = 0;
+      for (const s of raws) {
+        let verdict = false;
+        for (let k = next; k < layout.pubkeys.length && verdict === false; k++) {
+          verdict = verifySignature(model, inp, { ...s, pubkey: layout.pubkeys[k] }, prevouts, cache);
+          if (verdict === true) { s.pubkey = layout.pubkeys[k]; next = k + 1; }
+        }
+        s.verified = verdict;
+      }
+    }
+    return fits && raws.every(s => s.verified === true);
+  }
+
   function verifyModelSignatures(model) {
     const prevouts = prevoutList(model);
     const cache = Tx.createSighashCache();
     let any = false, anyBad = false, anyUnchecked = false;
     for (const inp of model.inputs) {
       inp.network = model.network;
-      const sigs = inp.signatures.length ? inp.signatures : inp.rawSignatures;
-      let bad = false, unchecked = false;
-      for (const s of sigs) {
-        any = true;
-        s.verified = verifySignature(model, inp, s, prevouts, cache);
-        if (s.verified === false) { bad = true; anyBad = true; }
-        else if (s.verified == null) { unchecked = true; anyUnchecked = true; }
+      const all = [...inp.signatures, ...inp.rawSignatures];
+      const hasFinal = !!(inp.finalized || (inp.psbt && inp.psbt.finalUnparsed) || (inp.scriptSig && inp.scriptSig.length) || (inp.witness && inp.witness.length));
+      for (const s of inp.signatures) s.verified = verifySignature(model, inp, s, prevouts, cache);
+      // The final data is what reaches the network, so partial signatures cannot vouch for it.
+      const finalOk = hasFinal ? verifyFinal(model, inp, prevouts, cache) : true;
+
+      const failed = all.filter(s => s.verified === false);
+      const ecdsa0Sig = all.some(s => s.kind === 'ecdsa' && s.sighash === 0);
+      const bad = failed.length > 0 || ecdsa0Sig;
+      const unchecked = !finalOk || all.some(s => s.verified == null);
+      const present = all.length > 0 || hasFinal;
+      if (present) any = true;
+      if (bad) anyBad = true;
+      else if (present && unchecked) anyUnchecked = true;
+
+      // One message per cause, however many copies of the signature the input holds.
+      const danger = (text) => inp.problems.push({ level: 'danger', text });
+      if (ecdsa0Sig) danger('ECDSA sighash type 0 is not valid SIGHASH_DEFAULT; this input is not cleanly signed.');
+      if (failed.some(isExplicitDefaultSchnorr)) danger('A 65-byte Schnorr signature ends in sighash byte 0x00, which BIP341 forbids; this input is not validly signed.');
+      if (!ecdsa0Sig && failed.some(s => !isExplicitDefaultSchnorr(s))) danger('A signature on this input failed cryptographic verification.');
+      if (bad) inp.status = 'invalid';
+      else if (!finalOk && inp.signatures.some(s => s.verified === true)) {
+        inp.problems.push({ level: 'warn', text: 'A partial signature verified, but the final scriptSig/witness, which is what would be broadcast, could not be verified.' });
       }
-      const ecdsa0Sig = [...inp.signatures, ...inp.rawSignatures].some(s => s.kind === 'ecdsa' && s.sighash === 0);
-      if (ecdsa0Sig) {
-        bad = true; anyBad = true;
-        inp.problems.push({ level: 'danger', text: 'ECDSA sighash type 0 is not valid SIGHASH_DEFAULT; this input is not cleanly signed.' });
-      }
-      if (bad) {
-        if (!ecdsa0Sig) inp.problems.push({ level: 'danger', text: 'A signature on this input failed cryptographic verification.' });
-        if (sigs.length || inp.status === 'signed' || inp.status === 'finalized' || inp.status === 'signed?' || inp.status === 'partial') inp.status = 'invalid';
-      }
-      inp.signaturesVerified = sigs.length ? (bad ? false : (unchecked ? null : true)) : null;
+      inp.signaturesVerified = !present ? null : (bad ? false : (unchecked ? null : true));
     }
     model.signaturesVerified = !any ? null : (anyBad ? false : (anyUnchecked ? null : true));
     model.sighashCacheStats = cache.stats;
@@ -610,9 +743,10 @@
       if (p.tapKeySig) sigs.push({ kind: 'schnorr', pubkey: p.tapInternalKey || null, sig: p.tapKeySig.sig, sighash: p.tapKeySig.sighash, tapKeyPath: true, verified: null });
       for (const s of p.tapScriptSigs) sigs.push({ kind: 'schnorr', pubkey: s.xonly, sig: s.sig, sighash: s.sighash, leafHash: s.leafHash, verified: null });
       const finalized = !!(p.finalScriptSig || p.finalScriptWitness);
-      const rawSigs = kind === 'psbt'
-        ? findSignatures([...(p.finalScriptWitness || []), ...(p.finalScriptSig ? Script.disassemble(p.finalScriptSig).filter(t => t.data).map(t => t.data) : [])])
-        : findSignatures([...(txin.witness || []), ...Script.disassemble(txin.scriptSig).filter(t => t.data).map(t => t.data)]);
+      const finalWitness = (kind === 'psbt' ? p.finalScriptWitness : txin.witness) || [];
+      const finalScriptSig = (kind === 'psbt' ? p.finalScriptSig : txin.scriptSig) || NO_BYTES;
+      const rawSigs = findTaprootSignatures(finalWitness, finalScriptSig, inp.spkClass)
+        || findSignatures([...finalWitness, ...Script.disassemble(finalScriptSig).filter(t => t.data).map(t => t.data)]);
       for (const s of rawSigs) s.verified = null;
       inp.rawSignatures = rawSigs;
       const rawSigned = kind === 'rawtx' && (txin.scriptSig.length > 0 || (txin.witness && txin.witness.length > 0));
