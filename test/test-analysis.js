@@ -114,7 +114,8 @@ function oneInOneOutPsbt({ valueIn = 100000n, valueOut = 99000n, pathIn, pathOut
   const m = Psbt.buildModel(Psbt.parsePsbt(Bytes.base64ToBytes(fx.p2wpkh_signed)), 'psbt', 'mainnet');
   const a = Analysis.analyze(m);
   eq('signed fixture status', m.status, 'signed');
-  ok('signed treat-as-final language', a.checks.some(c => /Fully signed/.test(c.title) && /broadcast/.test(c.detail)));
+  ok('signed unverified language', a.checks.some(c => /Fully signed \(signatures unverified\)/.test(c.title) && /verify/i.test(c.detail)));
+  ok('signed structural warning', a.checks.some(c => /not cryptographically verified/i.test(c.title)));
 }
 
 // OP_RETURN burn

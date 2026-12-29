@@ -19,7 +19,14 @@
     danger: '<svg viewBox="0 0 16 16" fill="#f85149"><path d="M8 16A8 8 0 118 0a8 8 0 010 16zM5.28 4.22a.75.75 0 00-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 101.06 1.06L8 9.06l2.72 2.72a.75.75 0 101.06-1.06L9.06 8l2.72-2.72a.75.75 0 00-1.06-1.06L8 6.94 5.28 4.22z"/></svg>',
     info: '<svg viewBox="0 0 16 16" fill="#58a6ff"><path d="M8 16A8 8 0 118 0a8 8 0 010 16zm.75-11a.75.75 0 10-1.5 0 .75.75 0 001.5 0zM7 7.25a.75.75 0 011.5 0v3.5a.75.75 0 01-1.5 0v-3.5z"/></svg>',
   };
-  const STATUS_CHIP = { unsigned: ['gray', 'Unsigned'], partial: ['yellow', 'Partially signed'], signed: ['green', 'Fully signed'], finalized: ['green', 'Finalized'], empty: ['red', 'No inputs'], 'signed?': ['green', 'Signed'] };
+  const STATUS_CHIP = {
+    unsigned: ['gray', 'Unsigned'],
+    partial: ['yellow', 'Partially signed (unverified)'],
+    signed: ['yellow', 'Signed (unverified)'],
+    finalized: ['yellow', 'Finalized (unverified)'],
+    empty: ['red', 'No inputs'],
+    'signed?': ['yellow', 'Signed? (unverified)'],
+  };
 
   // ------------------------------------------------------------------ verdict + stats
   function renderVerdict(el, model, a) {
@@ -208,9 +215,9 @@
       if (inp.utxoSource) row('UTXO source', esc(inp.utxoSource) + (inp.psbt && inp.psbt.nonWitnessUtxo ? ` · previous tx ${inp.psbt.nonWitnessUtxo.size} B, ${inp.psbt.nonWitnessUtxo.outputs.length} outputs` : ''), true);
       row('Sequence', `0x${inp.sequence.toString(16).padStart(8, '0')} <span class="muted">${esc(seqDescription(inp.sequence))}</span>`);
       const sigLines = [];
-      for (const s of inp.signatures) sigLines.push(`<div><span class="chip green">${s.kind}</span> ${s.pubkey ? short(s.pubkey, 12, 8) : '(key path)'} · ${esc(Psbt.sighashName(s.sighash))}${s.leafHash ? ' · leaf ' + short(s.leafHash, 8, 6) : ''}</div>`);
-      if (!inp.signatures.length && inp.rawSignatures.length) for (const s of inp.rawSignatures) sigLines.push(`<div><span class="chip green">${s.kind}</span> ${short(s.sig, 12, 8)} · ${esc(Psbt.sighashName(s.sighash))}</div>`);
-      row('Signatures', `${inp.need === null ? `${inp.signatures.length} present (requirement unknown)` : `${inp.have} of ${inp.need} required`}${sigLines.length ? sigLines.join('') : ' <span class="muted">— none</span>'}`, true);
+      for (const s of inp.signatures) sigLines.push(`<div><span class="chip yellow">${s.kind}</span> <span class="muted">unverified</span> ${s.pubkey ? short(s.pubkey, 12, 8) : '(key path)'} · ${esc(Psbt.sighashName(s.sighash, { ecdsa: s.kind === 'ecdsa' }))}${s.leafHash ? ' · leaf ' + short(s.leafHash, 8, 6) : ''}</div>`);
+      if (!inp.signatures.length && inp.rawSignatures.length) for (const s of inp.rawSignatures) sigLines.push(`<div><span class="chip yellow">${s.kind}</span> <span class="muted">unverified</span> ${short(s.sig, 12, 8)} · ${esc(Psbt.sighashName(s.sighash, { ecdsa: s.kind === 'ecdsa' }))}</div>`);
+      row('Signatures', `${inp.need === null ? `${inp.signatures.length} present (requirement unknown)` : `${inp.have} of ${inp.need} required`} <span class="muted">(not cryptographically verified)</span>${sigLines.length ? sigLines.join('') : ' <span class="muted">— none</span>'}`, true);
       if (inp.declaredSighash !== undefined) row('Declared sighash', esc(Psbt.sighashName(inp.declaredSighash)) + ` (0x${inp.declaredSighash.toString(16).padStart(2, '0')})`, true);
       if (p.bip32 && p.bip32.length) row('BIP32 derivation', p.bip32.map(d => `<div>[${d.fingerprint}] ${esc(d.pathStr)} → ${short(d.pubkey, 14, 8)}</div>`).join(''));
       if (p.tapBip32 && p.tapBip32.length) row('Taproot derivation', p.tapBip32.map(d => `<div>[${d.fingerprint}] ${esc(d.pathStr)} → ${short(d.xonly, 14, 8)}${d.leafHashes.length ? ` (${d.leafHashes.length} leaf hash${d.leafHashes.length === 1 ? '' : 'es'})` : ''}</div>`).join(''));
@@ -245,7 +252,7 @@
       if (o.address) row('Address', `${addrLink(model.network, o.address)}${copyBtn(o.address)}`);
       row('Script type', `${esc(o.spkClass.description)}`, true);
       if (o.type === 'op_return') row('Data', `${o.spkClass.dataText ? '<div>"' + esc(o.spkClass.dataText) + '"</div>' : ''}<div class="muted">${o.spkClass.data || '(none)'}</div>`);
-      row('Ownership', o.isChange ? `<span class="chip blue">change</span> derivation path matches an input key (fingerprint ${o.bip32.map(d => d.fingerprint).join(', ')})` : o.hasDerivation ? `<span class="chip yellow">derivation present</span> but master fingerprint ${o.bip32.map(d => d.fingerprint).join(', ')} does not match any input` : o.type === 'op_return' ? '<span class="chip purple">data</span>' : '<span class="chip green">external</span> no derivation info — verify this address', true);
+      row('Ownership', o.isChange ? `<span class="chip blue">change</span> same master fingerprint and BIP32 account prefix as an input (${o.bip32.map(d => d.fingerprint).join(', ')})` : o.changeConfidence === 'fingerprint' ? `<span class="chip yellow">fingerprint only</span> master fingerprint ${o.bip32.map(d => d.fingerprint).join(', ')} matches an input but the account path does not — treat as external` : o.hasDerivation ? `<span class="chip yellow">derivation present</span> but master fingerprint ${o.bip32.map(d => d.fingerprint).join(', ')} does not match any input` : o.type === 'op_return' ? '<span class="chip purple">data</span>' : '<span class="chip green">external</span> no derivation info — verify this address', true);
       if (o.bip32.length) row('BIP32 derivation', o.bip32.map(d => `<div>[${d.fingerprint}] ${esc(d.pathStr)} → ${short(d.pubkey || d.xonly, 14, 8)}</div>`).join(''));
       const p = o.psbt || {};
       if (p.tapInternalKey) row('Taproot internal key', p.tapInternalKey);

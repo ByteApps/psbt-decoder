@@ -43,9 +43,13 @@ Paste a PSBT / transaction and press **Decode** (or ⌘/Ctrl+Enter). "Example PS
 
 ## Security notes
 
-- The app never sends data anywhere on its own. The only network access is the optional **Fetch from mempool.space** button (which reveals the input txids of the transaction you are inspecting) and explorer links, both only on your click.
+- The app never sends data anywhere on its own. The only network access is the optional **Fetch from mempool.space** button (which reveals the input txids of the transaction you are inspecting) and explorer links, both only on your click. That panel is hidden in `?embed=1` mode (used by Dustpan).
+- Signatures are checked by **shape and count only** — this page does not cryptographically verify ECDSA or Schnorr signatures (kept dependency-free). Status chips say *unverified*; confirm with a verifying wallet before broadcasting.
+- Change detection requires a matching BIP32 **account path prefix** plus master fingerprint. Fingerprint-only matches are warned and not labelled as confirmed change.
+- ECDSA sighash type `0` is warned; `SIGHASH_DEFAULT` (0) is Taproot/Schnorr only.
+- Offline embeds may load hex via `postMessage({ type: 'psbt-decoder:load', hex, network })`; the decoder accepts that message only from `window.parent`.
 - "No structural problems found" means the data is internally consistent — it can **not** tell you whether the external addresses are the ones you intend to pay. Always verify destinations and amounts yourself.
-- A raw (non-PSBT) transaction carries no UTXO information, so the fee and change cannot be verified from it alone — supply the previous transactions via the Input amounts panel.
+- A raw (non-PSBT) transaction carries no UTXO information, so the fee and change cannot be verified from it alone — supply the previous transactions via the Input amounts panel (standalone only).
 
 ## Tests
 

@@ -26,7 +26,17 @@
   };
 
   const SIGHASH_NAMES = { 0: 'SIGHASH_DEFAULT', 1: 'SIGHASH_ALL', 2: 'SIGHASH_NONE', 3: 'SIGHASH_SINGLE', 0x81: 'SIGHASH_ALL|ANYONECANPAY', 0x82: 'SIGHASH_NONE|ANYONECANPAY', 0x83: 'SIGHASH_SINGLE|ANYONECANPAY' };
-  const sighashName = (t) => SIGHASH_NAMES[t] || `unknown (0x${t.toString(16)})`;
+  /** Human-readable sighash. Pass { ecdsa: true } so type 0 is not labelled as Taproot SIGHASH_DEFAULT. */
+  const sighashName = (t, opts) => {
+    if (t === 0 && opts && opts.ecdsa) return 'sighash type 0 (not valid SIGHASH_DEFAULT for ECDSA)';
+    return SIGHASH_NAMES[t] || `unknown (0x${t.toString(16)})`;
+  };
+
+  /** Account-level BIP32 key: fingerprint + path without the final change/index components. */
+  function bip32AccountKey(fingerprint, path) {
+    if (!path || path.length < 2) return null;
+    return fingerprint + '|' + path.slice(0, -2).join('/');
+  }
 
   function isPsbt(bytes) { return bytes.length >= 5 && MAGIC.every((b, i) => bytes[i] === b); }
 
@@ -308,6 +318,7 @@
 
     let estVsize = 10.5;
     const fingerprints = new Set();
+    const inputAccountKeys = new Set();
 
     tx.inputs.forEach((txin, i) => {
       const p = pIns[i];
@@ -349,15 +360,16 @@
       }
       if (utxoSource === 'witness_utxo' && inp.spkClass && !inp.spend.segwit) inp.problems.push({ level: 'warn', text: 'witness_utxo provided for a non-SegWit input (a full non_witness_utxo is required to sign legacy inputs safely)' });
 
-      // signatures
+      // signatures — shape/count only; this decoder does not verify ECDSA/Schnorr
       const sigs = [];
-      for (const s of p.partialSigs) sigs.push({ kind: 'ecdsa', pubkey: s.pubkey, sig: s.sig, sighash: s.sighash });
-      if (p.tapKeySig) sigs.push({ kind: 'schnorr', pubkey: p.tapInternalKey || null, sig: p.tapKeySig.sig, sighash: p.tapKeySig.sighash, tapKeyPath: true });
-      for (const s of p.tapScriptSigs) sigs.push({ kind: 'schnorr', pubkey: s.xonly, sig: s.sig, sighash: s.sighash, leafHash: s.leafHash });
+      for (const s of p.partialSigs) sigs.push({ kind: 'ecdsa', pubkey: s.pubkey, sig: s.sig, sighash: s.sighash, verified: false });
+      if (p.tapKeySig) sigs.push({ kind: 'schnorr', pubkey: p.tapInternalKey || null, sig: p.tapKeySig.sig, sighash: p.tapKeySig.sighash, tapKeyPath: true, verified: false });
+      for (const s of p.tapScriptSigs) sigs.push({ kind: 'schnorr', pubkey: s.xonly, sig: s.sig, sighash: s.sighash, leafHash: s.leafHash, verified: false });
       const finalized = !!(p.finalScriptSig || p.finalScriptWitness);
       const rawSigs = kind === 'psbt'
         ? findSignatures([...(p.finalScriptWitness || []), ...(p.finalScriptSig ? Script.disassemble(p.finalScriptSig).filter(t => t.data).map(t => t.data) : [])])
         : findSignatures([...(txin.witness || []), ...Script.disassemble(txin.scriptSig).filter(t => t.data).map(t => t.data)]);
+      for (const s of rawSigs) s.verified = false;
       inp.rawSignatures = rawSigs;
       const rawSigned = kind === 'rawtx' && (txin.scriptSig.length > 0 || (txin.witness && txin.witness.length > 0));
       inp.signatures = sigs;
@@ -401,8 +413,12 @@
         if (guess) { guess.description = guess.label; guess.inferred = true; inp.spend = guess; inp.need = guess.m; if (inp.status === 'signed?') inp.status = 'signed'; }
         else { inp.spend.label = 'Unknown (raw transaction, no UTXO info)'; inp.spend.description = inp.spend.label; }
       }
-      // fingerprints
-      for (const d of [...p.bip32, ...p.tapBip32]) fingerprints.add(d.fingerprint);
+      // fingerprints + account prefixes (for change detection that is not fingerprint-only)
+      for (const d of [...p.bip32, ...p.tapBip32]) {
+        fingerprints.add(d.fingerprint);
+        const ak = bip32AccountKey(d.fingerprint, d.path);
+        if (ak) inputAccountKeys.add(ak);
+      }
       estVsize += estimateInputVsize(inp.spend);
       model.inputs.push(inp);
     });
@@ -414,7 +430,15 @@
       out.address = out.spkClass.address;
       out.type = out.spkClass.type;
       out.bip32 = [...p.bip32, ...p.tapBip32];
-      out.isChange = out.bip32.some(d => fingerprints.has(d.fingerprint));
+      // Change requires matching master fingerprint AND the same BIP32 account prefix as an
+      // input (path without the final change/index). Fingerprint alone is attacker-forgeable.
+      const accountMatch = out.bip32.some(d => {
+        const ak = bip32AccountKey(d.fingerprint, d.path);
+        return ak && inputAccountKeys.has(ak);
+      });
+      const fingerprintOnly = !accountMatch && out.bip32.some(d => fingerprints.has(d.fingerprint));
+      out.isChange = accountMatch;
+      out.changeConfidence = accountMatch ? 'account' : (fingerprintOnly ? 'fingerprint' : null);
       out.hasDerivation = out.bip32.length > 0;
       out.redeemScript = p.redeemScript || null;
       out.witnessScript = p.witnessScript || null;
@@ -425,6 +449,8 @@
     });
 
     model.fingerprints = [...fingerprints];
+    // Cryptographic verification is out of scope for this dependency-free page.
+    model.signaturesVerified = model.inputs.some(i => i.signatures.length || i.rawSignatures.length || i.finalized) ? false : null;
     model.estimatedVsize = Math.ceil(estVsize);
     model.totalOut = model.outputs.reduce((a, o) => a + o.value, 0n);
     model.allInputsKnown = model.inputs.length > 0 && model.inputs.every(i => i.value !== null);
@@ -459,5 +485,5 @@
     return model;
   }
 
-  root.Psbt = { MAGIC, isPsbt, parsePsbt, buildModel, prevoutsFromTxs, prevoutsFromExplorer, sighashName, SIGHASH_NAMES, GLOBAL_TYPES, INPUT_TYPES, OUTPUT_TYPES };
+  root.Psbt = { MAGIC, isPsbt, parsePsbt, buildModel, prevoutsFromTxs, prevoutsFromExplorer, sighashName, SIGHASH_NAMES, bip32AccountKey, GLOBAL_TYPES, INPUT_TYPES, OUTPUT_TYPES };
 })(typeof window !== 'undefined' ? window : globalThis);

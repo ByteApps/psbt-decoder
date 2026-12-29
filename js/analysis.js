@@ -24,17 +24,21 @@
     else add('info', 'Raw transaction (not a PSBT)', 'This is a serialized Bitcoin transaction. It carries no UTXO metadata, so input amounts and ownership cannot be verified from the data alone.');
     for (const w of model.warnings) add('warn', 'Parser warning', w);
 
-    // --- Signing status
+    // --- Signing status (structural only — signatures are never cryptographically verified here)
     const statusText = {
       unsigned: ['info', 'Unsigned', 'No signatures are present. Nothing can be broadcast from this data; it still needs to be signed by the required keys.'],
-      partial: ['info', 'Partially signed', 'Some inputs are signed (or some multisig signatures are collected) but the transaction is not complete.'],
-      signed: ['warn', 'Fully signed', 'All inputs carry the required signatures. Anyone holding this data can broadcast it — treat it as final.'],
-      finalized: ['warn', 'Finalized', 'All inputs are finalized. The transaction can be extracted and broadcast by anyone holding this data.'],
+      partial: ['info', 'Partially signed (unverified)', 'Some inputs carry signature fields (or some multisig signatures are collected) but the transaction is not complete. Fields are checked by shape/count only — not cryptographically verified.'],
+      signed: ['warn', 'Fully signed (signatures unverified)', 'All inputs carry the required number of signature fields by shape/count. This tool does not verify ECDSA/Schnorr signatures, so junk data can look signed. Confirm with a verifying wallet before broadcasting.'],
+      finalized: ['warn', 'Finalized (signatures unverified)', 'All inputs are finalized and a transaction can be extracted. Finalization is structural — signatures were not cryptographically verified by this tool.'],
       empty: ['danger', 'No inputs', 'Transaction has no inputs and is invalid.'],
     }[model.status];
     add(statusText[0], `Signing status: ${statusText[1]}`, statusText[2]);
+    if (model.signaturesVerified === false) {
+      add('warn', 'Signatures are structural only — not cryptographically verified',
+        'Partial signatures, taproot signatures, and scriptSig/witness pushes are accepted when they look like DER or 64/65-byte Schnorr blobs. Invalid or attacker-supplied junk can produce a "signed" status. Use a wallet that verifies before you broadcast.');
+    }
     inputs.forEach(i => {
-      if (i.status === 'partial') add('info', `Input #${i.index} partially signed`, `${i.have} of ${i.need} required signature(s) present (${i.spend.label}).`);
+      if (i.status === 'partial') add('info', `Input #${i.index} partially signed`, `${i.have} of ${i.need} required signature field(s) present (${i.spend.label}) — unverified.`);
     });
 
     // --- Amounts and fee
@@ -66,17 +70,20 @@
       if (seen.has(key)) add('danger', `Duplicate input #${i.index}`, `Outpoint ${key} appears more than once. The transaction is invalid.`);
       seen.add(key);
       for (const p of i.problems) add(p.level, `Input #${i.index}`, p.text);
-      // sighash
+      // sighash — SIGHASH_DEFAULT (0) is Taproot/Schnorr only; ECDSA type 0 is non-standard
       const all = new Set([...i.sighashes, ...(i.declaredSighash !== undefined ? [i.declaredSighash] : [])]);
       for (const sh of all) {
-        const name = Psbt.sighashName(sh);
         const base = sh & 0x1f, acp = sh & 0x80;
+        const fromEcdsa = [...i.signatures, ...i.rawSignatures].some(s => s.kind === 'ecdsa' && s.sighash === sh);
+        const fromSchnorr = [...i.signatures, ...i.rawSignatures].some(s => s.kind === 'schnorr' && s.sighash === sh);
+        const ecdsaContext = fromEcdsa || (i.declaredSighash === sh && !fromSchnorr && !i.spend.taproot);
+        const name = Psbt.sighashName(sh, { ecdsa: ecdsaContext && sh === 0 });
         if (base === 2) add('danger', `Input #${i.index} uses ${name}`, 'SIGHASH_NONE does not commit to any output: whoever holds this signature can redirect ALL the funds to themselves.');
         else if (base === 3) add('warn', `Input #${i.index} uses ${name}`, 'SIGHASH_SINGLE only commits to the output with the same index; other outputs can be changed after signing.');
         else if (acp) add('warn', `Input #${i.index} uses ${name}`, 'ANYONECANPAY lets other parties add inputs after you sign (normal for some coinjoin/crowdfund flows, otherwise suspicious).');
+        else if (sh === 0 && ecdsaContext) add('warn', `Input #${i.index} uses ECDSA sighash type 0`, 'SIGHASH_DEFAULT (0) exists only for Taproot/Schnorr. For ECDSA this value is non-standard/invalid and must not be treated like SIGHASH_ALL.');
         else if (!(sh === 0 || sh === 1)) add('warn', `Input #${i.index} uses unknown sighash 0x${sh.toString(16)}`, 'Non-standard sighash flag.');
       }
-      if (i.declaredSighash !== undefined && i.declaredSighash !== 1 && i.declaredSighash !== 0) { /* already reported above */ }
       if (i.spend.m === null && i.utxo) add('warn', `Input #${i.index}: script information missing`, `${i.spend.label}. The signer cannot know what conditions it is signing for.`);
       if (i.psbt && i.psbt.unknown && i.psbt.unknown.length) add('info', `Input #${i.index} has ${i.psbt.unknown.length} unknown field(s)`, i.psbt.unknown.map(u => `type 0x${u.type.toString(16)}`).join(', '));
       if (i.psbt && i.psbt.proprietary && i.psbt.proprietary.length) add('info', `Input #${i.index} has proprietary field(s)`, i.psbt.proprietary.map(p => p.identifierText || p.identifier).join(', '));
@@ -102,8 +109,13 @@
       if (o.isChange) { change += o.value; changeCount++; } else if (o.type !== 'op_return') { external += o.value; externalCount++; }
     }
     for (const [a, n] of addrCount) if (n > 1) add('info', 'Repeated destination', `${a} appears in ${n} outputs.`);
+    const fpOnlyOuts = outputs.filter(o => o.changeConfidence === 'fingerprint');
+    if (fpOnlyOuts.length) {
+      add('warn', `${fpOnlyOuts.length} output(s) claim change by fingerprint only`,
+        `Output(s) ${fpOnlyOuts.map(o => '#' + o.index).join(', ')} share a master fingerprint with an input but not the same BIP32 account prefix. Fingerprints alone are attacker-forgeable — treat these as external payments until you verify the paths.`);
+    }
     if (model.kind === 'psbt' && model.fingerprints.length) {
-      add(changeCount ? 'ok' : 'info', `${changeCount} change output(s) identified`, `${changeCount ? fmtAmount(change) + ' returns to a key with master fingerprint ' + model.fingerprints.join('/') + '. ' : ''}${externalCount} output(s) totalling ${fmtAmount(external)} go to external addresses with no derivation info — verify each one against the intended recipient.`);
+      add(changeCount ? 'ok' : 'info', `${changeCount} change output(s) identified`, `${changeCount ? fmtAmount(change) + ' returns to a key with the same master fingerprint and account path prefix as an input. ' : ''}${externalCount} output(s) totalling ${fmtAmount(external)} go to external addresses with no matching account derivation — verify each one against the intended recipient.`);
     } else {
       add('warn', 'Change cannot be identified', model.kind === 'psbt' ? 'No BIP32 derivation paths are present, so none of the outputs can be proven to belong to the signer. Treat every output as an external payment and verify the addresses.' : 'A raw transaction carries no key information. Verify every destination address manually.');
     }

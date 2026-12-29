@@ -25,6 +25,20 @@
     cp.querySelector('h2').addEventListener('click', () => cp.classList.toggle('open'));
   }
 
+  // Offline / srcdoc embeds (Dustpan) load hex via postMessage. Accept only from the
+  // embedding page — ignore any other frame that can reach this window.
+  window.addEventListener('message', (e) => {
+    if (!embed) return;
+    if (e.source !== window.parent) return;
+    const d = e.data;
+    if (!d || d.type !== 'psbt-decoder:load') return;
+    if (typeof d.hex !== 'string' || !d.hex) return;
+    if (d.network && $('network').querySelector(`option[value="${d.network}"]`)) $('network').value = d.network;
+    $('input').value = d.hex;
+    decode(false);
+  });
+
+
   function toBytes(text) {
     const s = text.replace(/\s+/g, '');
     if (!s) throw new Error('Paste a PSBT (base64/hex) or a raw transaction (hex).');
@@ -84,6 +98,11 @@
   }
 
   function updateUtxoPanel(model) {
+    // Never expose the optional mempool/paste UTXO panel inside an embed (Dustpan).
+    if (embed) {
+      $('utxo-panel').style.display = 'none';
+      return;
+    }
     const missing = model.inputs.filter(i => i.value === null);
     $('utxo-panel').style.display = missing.length ? '' : 'none';
     $('fetchprev').disabled = !explorerBase();
@@ -106,6 +125,7 @@
   };
 
   $('fetchprev').onclick = async () => {
+    if (embed) return;
     if (!current || !lastBytes) return;
     const base = explorerBase();
     if (!base) { setUtxoStatus('No public explorer for this network.'); return; }

@@ -41,12 +41,12 @@ function decodeFixture(name) {
   ok('json export', typeof UI.toJSON(model, analysis) === 'string' && UI.toJSON(model, analysis).includes('"status"'));
 }
 
-// Signed fixture shows Fully signed chip
+// Signed fixture shows unverified signed chip
 {
   const { model, analysis } = decodeFixture('p2wpkh_signed');
   const verdict = mockEl();
   UI.renderVerdict(verdict, model, analysis);
-  ok('signed chip', /Fully signed/.test(verdict.innerHTML));
+  ok('signed chip', /Signed \(unverified\)/.test(verdict.innerHTML));
 }
 
 // Danger trap paints danger verdict
@@ -87,14 +87,16 @@ function decodeFixture(name) {
   ok('utxo panel markup', html.includes('id="utxo-panel"') && html.includes('id="fetchprev"'));
   ok('network select', html.includes('id="network"'));
   ok('no CSP unsafe-eval', !/unsafe-eval/.test(html));
+  ok('has CSP meta', /Content-Security-Policy/.test(html) && /script-src 'self'/.test(html));
 }
 
-// Embed CSS currently hides chrome but (pre-fix) does not yet hide #utxo-panel — document current rules.
+// Embed CSS hides chrome and the optional UTXO/mempool panel (Dustpan embeds).
 {
   const css = fs.readFileSync(path.join(ROOT, 'css/style.css'), 'utf8');
   ok('embed hides header', /body\.embed header/.test(css));
   ok('embed hides details', /body\.embed #details-panel/.test(css));
   ok('embed checks collapse', /body\.embed #checks-panel/.test(css));
+  ok('embed hides utxo-panel', /body\.embed #utxo-panel/.test(css));
 }
 
 exit();

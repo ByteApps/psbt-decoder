@@ -172,10 +172,12 @@ footer { text-align: center; color: var(--fg3); font-size: 12px; padding: 20px; 
 @media (max-width: 720px) { .kv { grid-template-columns: 1fr; } header { flex-wrap: wrap; } main { padding: 14px; } .verdict { flex-wrap: wrap; } .verdict .chips { margin-left: 0; } }
 
 /* Embed mode (?embed=1): verdict + stats + money flow only, no chrome.
-   Used by sibling tools that show this page in a sandboxed iframe. */
+   Used by sibling tools (e.g. Dustpan) that show this page in a sandboxed iframe.
+   Hide the optional UTXO/mempool fetch panel too — embeds must stay offline-safe. */
 body.embed header, body.embed footer,
 body.embed #input-panel textarea, body.embed #input-panel .toolbar,
-body.embed #details-panel { display: none !important; }
+body.embed #details-panel,
+body.embed #utxo-panel { display: none !important; }
 /* In embed mode the security checks sit collapsed under the verdict; the heading toggles them. */
 body.embed #checks-panel > h2 { cursor: pointer; user-select: none; margin-bottom: 0; }
 body.embed #checks-panel > h2::before { content: '\25B8'; display: inline-block; width: 1.1em; }

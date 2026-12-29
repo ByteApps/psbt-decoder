@@ -29,6 +29,8 @@ function safeJoin(root, rel) {
 function mapUrl(pathname) {
   let rel = pathname;
   if (rel === '/' || rel === '') rel = '/index.html';
+  // E2E-only same-origin wrapper for postMessage parent-load tests
+  if (rel === '/embed-wrapper.html') return path.join('test', 'e2e', 'embed-wrapper.html');
   if (rel === PREFIX || rel === PREFIX + '/') return 'index.html';
   if (rel.startsWith(PREFIX + '/')) return rel.slice(PREFIX.length + 1) || 'index.html';
   if (rel.startsWith('/')) return rel.slice(1);
