@@ -49,15 +49,43 @@ Paste a PSBT / transaction and press **Decode** (or ⌘/Ctrl+Enter). "Example PS
 
 ## Tests
 
+The site itself needs no build step. Automated tests run under Node (unit) and Playwright Chromium (e2e). External network calls are mocked/aborted in e2e.
+
 ```sh
+# All unit suites (crypto, tx, script, psbt, fixtures, analysis, ui)
+npm test
+# or: node test/run-unit.js
+
+# Individual unit files
 node test/test-crypto.js     # SHA-256 / RIPEMD-160 / base58 / bech32 vectors
 node test/test-tx.js         # raw tx parsing, txid, round-trip
 node test/test-script.js     # output classifier: witness programs vs malformed look-alikes
 node test/test-psbt.js       # PSBT construction / parsing / analysis
 node test/test-fixtures.js   # fixtures generated with embit (signed, multisig, taproot, traps)
+node test/test-analysis.js   # security-check / verdict coverage
+node test/test-ui.js         # UI renderers + static HTML/CSS (relative assets for Pages)
+
+# E2E (serves the tree under /psbt-decoder/ like GitHub Pages; needs Playwright Chromium)
+npm install                  # devDependency only — not required to view the site
+npx playwright install chromium
+npm run test:e2e             # Pages subpath + embed chrome + security embed/postMessage checks
+
+# Regenerate fixtures / demo data
 python3 test/gen_psbts.py    # regenerate test/fixtures.json (requires `pip install embit`)
 python3 test/gen_example.py  # regenerate the bundled demo data
 ```
+
+### CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push to `main`:
+
+| Job | What it runs |
+|-----|----------------|
+| **Unit tests** | `node test/run-unit.js` — all `test/test-*.js` suites |
+| **E2E (Pages subpath + embed)** | Playwright against a local server that mirrors `https://objsal.github.io/psbt-decoder/` (`/psbt-decoder/` prefix); outside network is aborted |
+| **All checks passed** | Gate job that succeeds only when every required suite above succeeded (fails if any needed job failed, was cancelled, or was skipped) |
+
+The workflow uses a read-only `GITHUB_TOKEN`, no secrets, no `pull_request_target`, and pins third-party actions by commit SHA. There are no path filters — every change runs the full gate.
 
 ## Layout
 
