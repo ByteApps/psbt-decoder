@@ -29,8 +29,8 @@ tx = Transaction(vin=[TransactionInput(ptx.txid(), 0, sequence=0xfffffffd)],
                        TransactionOutput(48_500, script.p2wpkh(k1))], locktime=850_000)
 ps = PSBT(tx)
 ps.inputs[0].witness_utxo = ptx.vout[0]
-ps.inputs[0].bip32_derivations[k0.key] = DerivationPath(fp, bip32.parse_path("m/84h/0h/0h/0/0"))
-ps.outputs[1].bip32_derivations[k1.key] = DerivationPath(fp, bip32.parse_path("m/84h/0h/0h/1/0"))
+ps.inputs[0].bip32_derivations[k0.get_public_key()] = DerivationPath(fp, bip32.parse_path("m/84h/0h/0h/0/0"))
+ps.outputs[1].bip32_derivations[k1.get_public_key()] = DerivationPath(fp, bip32.parse_path("m/84h/0h/0h/1/0"))
 out['p2wpkh_unsigned'] = ps.to_string()
 ps.sign_with(root)
 out['p2wpkh_signed'] = ps.to_string()
@@ -39,7 +39,7 @@ from embit import finalizer
 ftx = finalizer.finalize_psbt(ps)
 ps2 = PSBT(tx)
 ps2.inputs[0].witness_utxo = ptx.vout[0]
-ps2.outputs[1].bip32_derivations[k1.key] = DerivationPath(fp, bip32.parse_path("m/84h/0h/0h/1/0"))
+ps2.outputs[1].bip32_derivations[k1.get_public_key()] = DerivationPath(fp, bip32.parse_path("m/84h/0h/0h/1/0"))
 for i, inp in enumerate(ps2.inputs):
     inp.final_scriptwitness = ftx.vin[i].witness
     inp.final_scriptsig = ftx.vin[i].script_sig
@@ -52,7 +52,7 @@ seeds = [bip32.HDKey.from_seed(bip39.mnemonic_to_seed(m)) for m in ['abandon '*1
 ms_path = "m/48h/0h/0h/2h"
 xpubs = [s.derive(ms_path) for s in seeds]
 keys = [x.derive("0/0") for x in xpubs]
-pubs = sorted([k.key for k in keys], key=lambda k: k.sec())
+pubs = sorted([k.get_public_key() for k in keys], key=lambda k: k.sec())
 ws = script.multisig(2, pubs)
 spk = script.p2wsh(ws)
 ptx2 = prev_tx(spk, 1_000_000)
@@ -63,7 +63,7 @@ ps3.inputs[0].non_witness_utxo = ptx2
 ps3.inputs[0].witness_utxo = ptx2.vout[0]
 ps3.inputs[0].witness_script = ws
 for s, x, k in zip(seeds, xpubs, keys):
-    ps3.inputs[0].bip32_derivations[k.key] = DerivationPath(s.my_fingerprint, bip32.parse_path(ms_path + "/0/0"))
+    ps3.inputs[0].bip32_derivations[k.get_public_key()] = DerivationPath(s.my_fingerprint, bip32.parse_path(ms_path + "/0/0"))
     ps3.xpubs[x.to_public()] = DerivationPath(s.my_fingerprint, bip32.parse_path(ms_path))
 out['multisig_unsigned'] = ps3.to_string()
 ps3.sign_with(seeds[0])
@@ -77,9 +77,10 @@ tx3 = Transaction(vin=[TransactionInput(ptx3.txid(), 0, sequence=0xfffffffd)],
                   vout=[TransactionOutput(0, script.Script(b'\x6a\x0dhello taproot')), TransactionOutput(490_000, script.p2wpkh(k1))])
 ps4 = PSBT(tx3)
 ps4.inputs[0].witness_utxo = ptx3.vout[0]
-ps4.inputs[0].taproot_bip32_derivations[kt.key] = ([], DerivationPath(fp, bip32.parse_path("m/86h/0h/0h/0/0")))
-ps4.inputs[0].taproot_internal_key = kt.key
-ps4.outputs[1].bip32_derivations[k1.key] = DerivationPath(fp, bip32.parse_path("m/84h/0h/0h/1/0"))
+kt_pub = kt.get_public_key()
+ps4.inputs[0].taproot_bip32_derivations[kt_pub] = ([], DerivationPath(fp, bip32.parse_path("m/86h/0h/0h/0/0")))
+ps4.inputs[0].taproot_internal_key = kt_pub
+ps4.outputs[1].bip32_derivations[k1.get_public_key()] = DerivationPath(fp, bip32.parse_path("m/84h/0h/0h/1/0"))
 out['taproot_unsigned'] = ps4.to_string()
 ps4.sign_with(root)
 out['taproot_signed'] = ps4.to_string()

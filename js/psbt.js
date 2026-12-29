@@ -32,10 +32,70 @@
     return SIGHASH_NAMES[t] || `unknown (0x${t.toString(16)})`;
   };
 
-  /** Account-level BIP32 key: fingerprint + path without the final change/index components. */
+  /** Account-level BIP32 key (fingerprint + path prefix). Not used as ownership proof. */
   function bip32AccountKey(fingerprint, path) {
     if (!path || path.length < 2) return null;
     return fingerprint + '|' + path.slice(0, -2).join('/');
+  }
+
+  function xonlyHex(keyHex) {
+    if (!keyHex) return null;
+    if (keyHex.length === 64) return keyHex;
+    if (keyHex.length === 66) return keyHex.slice(2);
+    return null;
+  }
+
+  /**
+   * Whether a claimed derivation key actually locks this output.
+   * true / false when the script can be checked; null when the PSBT does not
+   * contain enough script data to decide.
+   */
+  function keyCommitsToOutput(keyHex, out, network) {
+    if (!keyHex || !out || !out.spkClass) return null;
+    let key;
+    try { key = Bytes.hexToBytes(keyHex); } catch (e) { return false; }
+    const t = out.type;
+    const h160 = (k) => Bytes.bytesToHex(Crypto.hash160(k));
+    const scriptContains = (script) => {
+      const sh = Bytes.bytesToHex(script);
+      if (sh.includes(keyHex)) return true;
+      const xo = xonlyHex(keyHex);
+      return !!(xo && sh.includes(xo));
+    };
+
+    if (t === 'p2wpkh' || t === 'p2pkh') {
+      if (key.length !== 33 && key.length !== 65) return false;
+      return h160(key) === out.spkClass.hash;
+    }
+    if (t === 'p2pk') return keyHex === out.spkClass.pubkey;
+    if (t === 'p2tr') {
+      const xo = xonlyHex(keyHex);
+      if (!xo) return false;
+      if (xo === out.spkClass.hash) return true;
+      const internal = out.psbt && out.psbt.tapInternalKey;
+      if (internal) {
+        const merkle = out.psbt.tapMerkleRoot ? Bytes.hexToBytes(out.psbt.tapMerkleRoot) : new Uint8Array(0);
+        const tweaked = Crypto.taprootOutputKey(Bytes.hexToBytes(internal), merkle);
+        if (tweaked && Bytes.bytesToHex(tweaked) === out.spkClass.hash && (xo === internal || xo === Bytes.bytesToHex(tweaked))) return true;
+        return false;
+      }
+      return false;
+    }
+    if (t === 'p2sh') {
+      if (!out.redeemScript) return null;
+      const inner = Script.classifyInner(out.redeemScript, network);
+      if (inner.type === 'p2wpkh' || inner.type === 'p2pkh') {
+        if (key.length !== 33 && key.length !== 65) return false;
+        return h160(key) === inner.hash;
+      }
+      if (inner.type === 'p2pk') return keyHex === inner.pubkey;
+      return scriptContains(out.redeemScript);
+    }
+    if (t === 'p2wsh') {
+      if (!out.witnessScript) return null;
+      return scriptContains(out.witnessScript);
+    }
+    return null;
   }
 
   function isPsbt(bytes) { return bytes.length >= 5 && MAGIC.every((b, i) => bytes[i] === b); }
@@ -289,6 +349,110 @@
     return map;
   }
 
+  function bytesFromHex(h) {
+    try { return h ? Bytes.hexToBytes(h) : null; } catch (e) { return null; }
+  }
+
+  function prevoutList(model) {
+    return model.inputs.map(i => i.utxo ? { value: i.value, script: i.utxo.script } : null);
+  }
+
+  function recoverRawPubkey(inp, sig) {
+    if (sig.pubkey) return sig.pubkey;
+    const w = inp.witness || [];
+    const t = inp.spend && inp.spend.type;
+    if ((t === 'p2wpkh' || t === 'p2sh-p2wpkh') && w.length >= 2 && Script.isPubkey(w[1])) return hex(w[1]);
+    if (t === 'p2pkh' && inp.scriptSig) {
+      const pushes = Script.disassemble(inp.scriptSig).filter(x => x.data);
+      const pk = pushes.find(x => Script.isPubkey(x.data));
+      if (pk) return hex(pk.data);
+    }
+    if ((t === 'p2tr' || (inp.spend && inp.spend.taproot)) && inp.spkClass && inp.spkClass.hash) return inp.spkClass.hash;
+    return null;
+  }
+
+  /** @returns {true|false|null} true valid, false invalid, null could not check */
+  function verifySignature(model, inp, sig, prevouts) {
+    const sigBytes = bytesFromHex(sig.sig);
+    if (!sigBytes) return false;
+    const taproot = sig.kind === 'schnorr' || (inp.spend && inp.spend.taproot);
+    if (sig.kind === 'ecdsa' && sig.sighash === 0) return false;
+
+    if (taproot) {
+      if (sigBytes.length !== 64 && sigBytes.length !== 65) return false;
+      const msg = Tx.sighashTaproot(model.tx, inp.index, sig.sighash, prevouts, {
+        leafHash: sig.leafHash ? bytesFromHex(sig.leafHash) : null,
+      });
+      if (!msg) return null;
+      let xonly = null;
+      if (sig.tapKeyPath || !sig.leafHash) xonly = inp.spkClass && inp.spkClass.hash;
+      else xonly = sig.pubkey;
+      const xo = bytesFromHex(xonly);
+      if (!xo || xo.length !== 32) return null;
+      return Crypto.schnorrVerify(msg, sigBytes.subarray(0, 64), xo);
+    }
+
+    if (sigBytes.length < 9) return false;
+    const der = sigBytes.subarray(0, sigBytes.length - 1);
+    const pkHex = recoverRawPubkey(inp, sig);
+    const pk = bytesFromHex(pkHex);
+    if (!pk) return null;
+    const spend = inp.spend ? inp.spend.type : '';
+    let msg = null;
+    if (spend === 'p2wpkh' || spend === 'p2sh-p2wpkh') {
+      if (!inp.utxo) return null;
+      const code = Tx.p2wpkhScriptCode(Crypto.hash160(pk));
+      msg = Tx.sighashBip143(model.tx, inp.index, code, sig.sighash, prevouts);
+      if (!msg) return null;
+    } else if (spend === 'p2wsh' || spend === 'p2sh-p2wsh') {
+      if (!inp.witnessScript) return null;
+      msg = Tx.sighashBip143(model.tx, inp.index, inp.witnessScript, sig.sighash, prevouts);
+      if (!msg) return null;
+    } else if (spend === 'p2pkh' || spend === 'p2pk' || spend === 'p2sh' || spend === 'multisig') {
+      let scriptCode = inp.utxo ? inp.utxo.script : null;
+      if ((spend === 'p2sh') && inp.redeemScript) scriptCode = inp.redeemScript;
+      if (!scriptCode) return null;
+      msg = Tx.sighashLegacy(model.tx, inp.index, scriptCode, sig.sighash);
+      if (!msg) return false;
+    } else {
+      // Unknown spend: try segwit v0 if UTXO looks like witness, else legacy if we have a script.
+      if (inp.utxo && inp.spend && inp.spend.segwit) {
+        const code = inp.witnessScript || Tx.p2wpkhScriptCode(Crypto.hash160(pk));
+        msg = Tx.sighashBip143(model.tx, inp.index, code, sig.sighash, prevouts);
+        if (!msg) return null;
+      } else if (inp.utxo) {
+        msg = Tx.sighashLegacy(model.tx, inp.index, inp.redeemScript || inp.utxo.script, sig.sighash);
+      } else return null;
+    }
+    return Crypto.ecdsaVerify(msg, der, pk);
+  }
+
+  function verifyModelSignatures(model) {
+    const prevouts = prevoutList(model);
+    let any = false, anyBad = false, anyUnchecked = false;
+    for (const inp of model.inputs) {
+      const sigs = inp.signatures.length ? inp.signatures : inp.rawSignatures;
+      let bad = false, unchecked = false;
+      for (const s of sigs) {
+        any = true;
+        s.verified = verifySignature(model, inp, s, prevouts);
+        if (s.verified === false) { bad = true; anyBad = true; }
+        else if (s.verified == null) { unchecked = true; anyUnchecked = true; }
+      }
+      const ecdsa0Sig = [...inp.signatures, ...inp.rawSignatures].some(s => s.kind === 'ecdsa' && s.sighash === 0);
+      if (ecdsa0Sig) {
+        bad = true; anyBad = true;
+        inp.problems.push({ level: 'danger', text: 'ECDSA sighash type 0 is not valid SIGHASH_DEFAULT; this input is not cleanly signed.' });
+      }
+      if (bad) {
+        if (!ecdsa0Sig) inp.problems.push({ level: 'danger', text: 'A signature on this input failed cryptographic verification.' });
+        if (sigs.length || inp.status === 'signed' || inp.status === 'finalized' || inp.status === 'signed?' || inp.status === 'partial') inp.status = 'invalid';
+      }
+      inp.signaturesVerified = sigs.length ? (bad ? false : (unchecked ? null : true)) : null;
+    }
+    model.signaturesVerified = !any ? null : (anyBad ? false : (anyUnchecked ? null : true));
+  }
+
   function buildModel(parsed, kind, network, opts = {}) {
     const prevouts = opts.prevouts || {};
     const model = { kind, network, inputs: [], outputs: [], warnings: parsed.warnings || [], segments: parsed.segments, bytes: parsed.bytes, externalUtxos: 0 };
@@ -318,7 +482,6 @@
 
     let estVsize = 10.5;
     const fingerprints = new Set();
-    const inputAccountKeys = new Set();
 
     tx.inputs.forEach((txin, i) => {
       const p = pIns[i];
@@ -360,16 +523,16 @@
       }
       if (utxoSource === 'witness_utxo' && inp.spkClass && !inp.spend.segwit) inp.problems.push({ level: 'warn', text: 'witness_utxo provided for a non-SegWit input (a full non_witness_utxo is required to sign legacy inputs safely)' });
 
-      // signatures — shape/count only; this decoder does not verify ECDSA/Schnorr
+      // signatures — verified later once every input UTXO is known
       const sigs = [];
-      for (const s of p.partialSigs) sigs.push({ kind: 'ecdsa', pubkey: s.pubkey, sig: s.sig, sighash: s.sighash, verified: false });
-      if (p.tapKeySig) sigs.push({ kind: 'schnorr', pubkey: p.tapInternalKey || null, sig: p.tapKeySig.sig, sighash: p.tapKeySig.sighash, tapKeyPath: true, verified: false });
-      for (const s of p.tapScriptSigs) sigs.push({ kind: 'schnorr', pubkey: s.xonly, sig: s.sig, sighash: s.sighash, leafHash: s.leafHash, verified: false });
+      for (const s of p.partialSigs) sigs.push({ kind: 'ecdsa', pubkey: s.pubkey, sig: s.sig, sighash: s.sighash, verified: null });
+      if (p.tapKeySig) sigs.push({ kind: 'schnorr', pubkey: p.tapInternalKey || null, sig: p.tapKeySig.sig, sighash: p.tapKeySig.sighash, tapKeyPath: true, verified: null });
+      for (const s of p.tapScriptSigs) sigs.push({ kind: 'schnorr', pubkey: s.xonly, sig: s.sig, sighash: s.sighash, leafHash: s.leafHash, verified: null });
       const finalized = !!(p.finalScriptSig || p.finalScriptWitness);
       const rawSigs = kind === 'psbt'
         ? findSignatures([...(p.finalScriptWitness || []), ...(p.finalScriptSig ? Script.disassemble(p.finalScriptSig).filter(t => t.data).map(t => t.data) : [])])
         : findSignatures([...(txin.witness || []), ...Script.disassemble(txin.scriptSig).filter(t => t.data).map(t => t.data)]);
-      for (const s of rawSigs) s.verified = false;
+      for (const s of rawSigs) s.verified = null;
       inp.rawSignatures = rawSigs;
       const rawSigned = kind === 'rawtx' && (txin.scriptSig.length > 0 || (txin.witness && txin.witness.length > 0));
       inp.signatures = sigs;
@@ -413,12 +576,7 @@
         if (guess) { guess.description = guess.label; guess.inferred = true; inp.spend = guess; inp.need = guess.m; if (inp.status === 'signed?') inp.status = 'signed'; }
         else { inp.spend.label = 'Unknown (raw transaction, no UTXO info)'; inp.spend.description = inp.spend.label; }
       }
-      // fingerprints + account prefixes (for change detection that is not fingerprint-only)
-      for (const d of [...p.bip32, ...p.tapBip32]) {
-        fingerprints.add(d.fingerprint);
-        const ak = bip32AccountKey(d.fingerprint, d.path);
-        if (ak) inputAccountKeys.add(ak);
-      }
+      for (const d of [...p.bip32, ...p.tapBip32]) fingerprints.add(d.fingerprint);
       estVsize += estimateInputVsize(inp.spend);
       model.inputs.push(inp);
     });
@@ -430,16 +588,31 @@
       out.address = out.spkClass.address;
       out.type = out.spkClass.type;
       out.bip32 = [...p.bip32, ...p.tapBip32];
-      // Change requires matching master fingerprint AND the same BIP32 account prefix as an
-      // input (path without the final change/index). Fingerprint alone is attacker-forgeable.
-      const accountMatch = out.bip32.some(d => {
-        const ak = bip32AccountKey(d.fingerprint, d.path);
-        return ak && inputAccountKeys.has(ak);
-      });
-      const fingerprintOnly = !accountMatch && out.bip32.some(d => fingerprints.has(d.fingerprint));
-      out.isChange = accountMatch;
-      out.changeConfidence = accountMatch ? 'account' : (fingerprintOnly ? 'fingerprint' : null);
       out.hasDerivation = out.bip32.length > 0;
+      // Ownership cannot be proven from PSBT metadata: fingerprints and paths are
+      // attacker-controlled. A change *claim* requires a matching input fingerprint
+      // AND a derivation key that actually locks this output. The claim stays unverified.
+      let keyMatch = null;
+      let fingerprintMatch = false;
+      let keyMismatch = false;
+      for (const d of out.bip32) {
+        if (!fingerprints.has(d.fingerprint)) continue;
+        fingerprintMatch = true;
+        const keyHex = d.pubkey || d.xonly;
+        const commits = keyCommitsToOutput(keyHex, out, network);
+        if (commits === true) keyMatch = true;
+        else if (commits === false) keyMismatch = true;
+      }
+      if (fingerprintMatch && keyMatch) {
+        out.isChange = true;
+        out.changeConfidence = 'claim';
+      } else {
+        out.isChange = false;
+        out.changeConfidence = fingerprintMatch ? (keyMismatch && keyMatch !== true ? 'mismatch' : 'unproven') : null;
+      }
+      if (keyMismatch && keyMatch !== true) {
+        out.problems.push({ level: 'warn', text: 'A derivation public key on this output does not match the locking script, so it cannot be treated as change.' });
+      }
       out.redeemScript = p.redeemScript || null;
       out.witnessScript = p.witnessScript || null;
       if (p.redeemScript && out.spkClass.type === 'p2sh' && Script.scriptHashes(p.redeemScript).hash160 !== out.spkClass.hash) out.problems.push({ level: 'danger', text: 'Output redeem_script does not match its P2SH scriptPubKey' });
@@ -449,8 +622,7 @@
     });
 
     model.fingerprints = [...fingerprints];
-    // Cryptographic verification is out of scope for this dependency-free page.
-    model.signaturesVerified = model.inputs.some(i => i.signatures.length || i.rawSignatures.length || i.finalized) ? false : null;
+    verifyModelSignatures(model);
     model.estimatedVsize = Math.ceil(estVsize);
     model.totalOut = model.outputs.reduce((a, o) => a + o.value, 0n);
     model.allInputsKnown = model.inputs.length > 0 && model.inputs.every(i => i.value !== null);
@@ -460,6 +632,7 @@
     // Status roll-up
     const statuses = model.inputs.map(i => i.status);
     if (model.inputs.length === 0) model.status = 'empty';
+    else if (statuses.some(s => s === 'invalid')) model.status = 'invalid';
     else if (statuses.every(s => s === 'finalized')) model.status = 'finalized';
     else if (kind === 'rawtx' && statuses.every(s => s === 'signed' || s === 'signed?')) model.status = 'signed';
     else if (kind === 'rawtx' && statuses.every(s => s === 'unsigned')) model.status = 'unsigned';

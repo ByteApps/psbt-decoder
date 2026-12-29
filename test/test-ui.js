@@ -46,7 +46,7 @@ function decodeFixture(name) {
   const { model, analysis } = decodeFixture('p2wpkh_signed');
   const verdict = mockEl();
   UI.renderVerdict(verdict, model, analysis);
-  ok('signed chip', /Signed \(unverified\)/.test(verdict.innerHTML));
+  ok('signed chip', /chip green">Signed</.test(verdict.innerHTML) || />Signed</.test(verdict.innerHTML));
 }
 
 // Danger trap paints danger verdict
@@ -87,7 +87,7 @@ function decodeFixture(name) {
   ok('utxo panel markup', html.includes('id="utxo-panel"') && html.includes('id="fetchprev"'));
   ok('network select', html.includes('id="network"'));
   ok('no CSP unsafe-eval', !/unsafe-eval/.test(html));
-  ok('has CSP meta', /Content-Security-Policy/.test(html) && /script-src 'self'/.test(html));
+  ok('no meta CSP (Dustpan srcdoc inlines CSS/JS)', !/Content-Security-Policy/.test(html));
 }
 
 // Embed CSS hides chrome and the optional UTXO/mempool panel (Dustpan embeds).

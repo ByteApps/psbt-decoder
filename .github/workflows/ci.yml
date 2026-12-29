@@ -51,7 +51,7 @@ jobs:
         run: |
           node test/e2e/pages.spec.js
           node test/e2e/security.spec.js
-        # security.spec.js covers embed UTXO hiding + postMessage sender checks
+        # security.spec.js covers embed UTXO hiding; pages.spec.js covers CSP, Pages subpath, Dustpan embed/srcdoc
 
   all-checks-passed:
     name: All checks passed

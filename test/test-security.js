@@ -86,6 +86,7 @@ function buildModel({ valueIn = 100000n, valueOut = 99000n, pathIn, pathOut, fpI
     pathIn: [H + 84, H, H, 0, 5],
     pathOut: [H + 84, H, H, 1, 0],
     changePk: PK_CHANGE,
+    outPk: PK_CHANGE,
   });
   eq('consistent claim isChange', model.outputs[0].isChange, true);
   ok('consistent claim not ok-level', !analysis.checks.some(c => c.level === 'ok' && /change/i.test(c.title)));

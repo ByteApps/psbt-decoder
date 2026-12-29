@@ -5,18 +5,19 @@ const {
   loadModules, makeAssert, buildPsbtV0, witnessUtxo, bip32Deriv, sighashType, partialSig, readExampleTx, kv,
 } = require('./helpers');
 loadModules();
-const { Bytes, Tx, Psbt, Analysis, Script } = globalThis;
+const { Bytes, Tx, Psbt, Analysis, Script, Crypto } = globalThis;
 const { eq, ok, exit } = makeAssert();
 
 const H = 0x80000000;
 const fp = 'deadbeef';
 const pub = (n) => '02' + n.toString(16).padStart(2, '0').repeat(32);
-const spk = '0014' + 'ab'.repeat(20);
+const spkOf = (pk) => '0014' + Bytes.bytesToHex(Crypto.hash160(Bytes.hexToBytes(pk)));
+const spk = spkOf(pub(1));
 
 function oneInOneOutPsbt({ valueIn = 100000n, valueOut = 99000n, pathIn, pathOut, fpIn = fp, fpOut = fp, sighash, sig, outScript }) {
   const { txBytes, tx } = (() => {
     const prevSpk = Bytes.hexToBytes(spk);
-    const outSpk = outScript || prevSpk;
+    const outSpk = outScript || Bytes.hexToBytes(spkOf(pub(2)));
     const unsigned = {
       version: 2, locktime: 0,
       inputs: [{ txid: '11'.repeat(32), vout: 0, scriptSig: new Uint8Array(0), sequence: 0xfffffffd, witness: [] }],
@@ -46,7 +47,8 @@ function oneInOneOutPsbt({ valueIn = 100000n, valueOut = 99000n, pathIn, pathOut
   eq('fee ok status', model.status, 'unsigned');
   eq('fee ok verdict', analysis.verdict, 'ok');
   ok('fee check present', analysis.checks.some(c => c.level === 'ok' && /Fee looks reasonable/.test(c.title)));
-  ok('change identified ok', analysis.checks.some(c => c.level === 'ok' && /change output/.test(c.title)));
+  ok('change claim unverified', analysis.checks.some(c => c.level === 'info' && /claimed as change/.test(c.title) && /unverified|cannot prove/i.test(c.detail)));
+  ok('change not ok assurance', !analysis.checks.some(c => c.level === 'ok' && /change/.test(c.title)));
 }
 
 // SIGHASH_NONE declared → danger
@@ -114,8 +116,8 @@ function oneInOneOutPsbt({ valueIn = 100000n, valueOut = 99000n, pathIn, pathOut
   const m = Psbt.buildModel(Psbt.parsePsbt(Bytes.base64ToBytes(fx.p2wpkh_signed)), 'psbt', 'mainnet');
   const a = Analysis.analyze(m);
   eq('signed fixture status', m.status, 'signed');
-  ok('signed unverified language', a.checks.some(c => /Fully signed \(signatures unverified\)/.test(c.title) && /verify/i.test(c.detail)));
-  ok('signed structural warning', a.checks.some(c => /not cryptographically verified/i.test(c.title)));
+  ok('signed status language', a.checks.some(c => /Signing status: Fully signed/.test(c.title)));
+  ok('signed no blanket unverified warn', !a.checks.some(c => c.level === 'warn' && /unverified|structural only|not cryptographically verified/i.test(c.title)));
 }
 
 // OP_RETURN burn

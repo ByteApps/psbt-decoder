@@ -123,12 +123,20 @@ const EXAMPLE_TX = fs.readFileSync(path.join(__dirname, '../example1.hex'), 'utf
       doc = doc.replace('<body>', '<body class="embed">');
       await page.setContent(`<!doctype html><iframe id="dec" sandbox="allow-scripts"></iframe>`, { waitUntil: 'domcontentloaded' });
       await page.evaluate((srcdoc) => { document.getElementById('dec').srcdoc = srcdoc; }, doc);
-      const frame = page.frameLocator('#dec');
-      await frame.locator('#decode').waitFor({ timeout: 8000 });
-      await frame.locator('#input').fill(EXAMPLE_PSBT);
-      await frame.locator('#decode').click();
-      await frame.locator('#results').waitFor({ state: 'visible', timeout: 8000 });
-      ok('offline srcdoc decode works', true);
+      const handle = await page.waitForSelector('#dec');
+      const frame = await handle.contentFrame();
+      ok('offline srcdoc frame', !!frame);
+      if (frame) {
+        await frame.waitForSelector('#decode', { state: 'attached', timeout: 8000 });
+        await frame.evaluate((psbt) => {
+          document.getElementById('input').value = psbt;
+          document.getElementById('decode').click();
+        }, EXAMPLE_PSBT);
+        await frame.waitForSelector('#results', { state: 'visible', timeout: 8000 });
+        const viol = await frame.evaluate(() => window.__cspViolations || []);
+        ok('offline srcdoc decode works', /structural|Review|Do not|sign/i.test(await frame.locator('#verdict').innerText()));
+        ok('offline srcdoc no CSP violations', viol.length === 0);
+      }
       await page.close();
     }
 

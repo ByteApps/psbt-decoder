@@ -32,7 +32,7 @@ eq('psbt inputs', parsed.inputs.length, tx.inputs.length);
 const model = Psbt.buildModel(parsed, 'psbt', 'mainnet');
 eq('fee', model.fee, perIn * nIn - tx.outputs.reduce((a, o) => a + o.value, 0n));
 eq('status', model.status, 'unsigned');
-eq('change detected', model.outputs[0].isChange, true);
+eq('dummy derivation key is not treated as change', model.outputs[0].isChange, false);
 eq('spend type', model.inputs[0].spend.type, 'p2wpkh');
 const a = Analysis.analyze(model);
 console.log('verdict', a.verdict, a.verdictTitle);

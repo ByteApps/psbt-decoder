@@ -21,7 +21,8 @@ Everything runs client-side in the browser. No build step, no network requests �
   - `non_witness_utxo` txid mismatch, witness_utxo/non_witness_utxo disagreement
   - `redeem_script` / `witness_script` hash mismatch against the scriptPubKey
   - dangerous sighash flags (`SIGHASH_NONE`, `SINGLE`, `ANYONECANPAY`) declared or found in signatures
-  - change detection via BIP32 derivation / master fingerprints; external outputs to verify
+  - ECDSA and Schnorr signature verification for common input types when prevout data is present
+  - change *claims* only when a derivation public key matches the output locking script; ownership itself is not proven
   - dust outputs, OP_RETURN burns, non-standard scripts, duplicate inputs, address reuse
   - RBF signalling, locktime interpretation, unknown / proprietary fields
 - **Inputs / outputs cards** with outpoint, amount, address, spend type (P2PKH, P2SH-P2WPKH, P2WSH multisig m-of-n, P2TR key/script path…), sequence decoding, signatures with sighash, derivation paths, taproot fields.
@@ -44,10 +45,11 @@ Paste a PSBT / transaction and press **Decode** (or ⌘/Ctrl+Enter). "Example PS
 ## Security notes
 
 - The app never sends data anywhere on its own. The only network access is the optional **Fetch from mempool.space** button (which reveals the input txids of the transaction you are inspecting) and explorer links, both only on your click. That panel is hidden in `?embed=1` mode (used by Dustpan).
-- Signatures are checked by **shape and count only** — this page does not cryptographically verify ECDSA or Schnorr signatures (kept dependency-free). Status chips say *unverified*; confirm with a verifying wallet before broadcasting.
-- Change detection requires a matching BIP32 **account path prefix** plus master fingerprint. Fingerprint-only matches are warned and not labelled as confirmed change.
-- ECDSA sighash type `0` is warned; `SIGHASH_DEFAULT` (0) is Taproot/Schnorr only.
-- Offline embeds may load hex via `postMessage({ type: 'psbt-decoder:load', hex, network })`; the decoder accepts that message only from `window.parent`.
+- Signatures are verified with in-page ECDSA (legacy, BIP143) and BIP340 Schnorr checks for common spend types (P2PKH, P2WPKH, P2SH-P2WPKH, P2WSH, P2TR) when the PSBT or supplied prevouts include the data those hashes need. Invalid signatures are flagged as danger and the input is not shown as cleanly signed. If prevout data is missing, the page says the signatures could not be checked rather than warning on every signed transaction.
+- A change label is an **unverified claim**: the output’s derivation fingerprint matches an input, and the claimed public key matches the locking script. This decoder has no wallet, so it cannot prove the key belongs to the signer. Fingerprints and BIP32 paths are attacker-controlled metadata.
+- ECDSA sighash type `0` is treated as **danger**. `SIGHASH_DEFAULT` (0) is valid only for Taproot/Schnorr.
+- There is no Content-Security-Policy meta tag on this page. A `style-src 'self'` policy would block the inline `style` attributes the UI uses, `frame-ancestors` is ignored in a meta tag, and Dustpan’s offline build inlines this HTML/CSS/JS into a sandboxed `srcdoc` where a decoder CSP would also apply.
+- Dustpan loads the decoder with `?embed=1` and the transaction in the URL hash (online) or by inlining the page (offline). This repo does not implement a `postMessage` load listener.
 - "No structural problems found" means the data is internally consistent — it can **not** tell you whether the external addresses are the ones you intend to pay. Always verify destinations and amounts yourself.
 - A raw (non-PSBT) transaction carries no UTXO information, so the fee and change cannot be verified from it alone — supply the previous transactions via the Input amounts panel (standalone only).
 
@@ -68,11 +70,13 @@ node test/test-psbt.js       # PSBT construction / parsing / analysis
 node test/test-fixtures.js   # fixtures generated with embit (signed, multisig, taproot, traps)
 node test/test-analysis.js   # security-check / verdict coverage
 node test/test-ui.js         # UI renderers + static HTML/CSS (relative assets for Pages)
+node test/test-security.js   # change claims, signature verification, sighash 0, embed constraints
+node test/test-verify.js     # BIP340 Schnorr vector + ECDSA reject
 
 # E2E (serves the tree under /psbt-decoder/ like GitHub Pages; needs Playwright Chromium)
 npm install                  # devDependency only — not required to view the site
 npx playwright install chromium
-npm run test:e2e             # Pages subpath + embed chrome + security embed/postMessage checks
+npm run test:e2e             # Pages subpath, CSP-violation checks, Dustpan sandbox/srcdoc embed
 
 # Regenerate fixtures / demo data
 python3 test/gen_psbts.py    # regenerate test/fixtures.json (requires `pip install embit`)
@@ -96,11 +100,11 @@ The workflow uses a read-only `GITHUB_TOKEN`, no secrets, no `pull_request_targe
 ```
 index.html        page
 css/style.css     styles
-js/crypto.js      SHA-256, RIPEMD-160 (pure JS)
+js/crypto.js      SHA-256, RIPEMD-160, ECDSA / Schnorr verify (pure JS)
 js/bytes.js       hex/base64, varints, byte reader with segment recording
 js/encoding.js    base58check, bech32/bech32m, BIP32 helpers
 js/script.js      opcodes, disassembler, script classification, addresses
-js/tx.js          raw transaction parser / serializer
+js/tx.js          raw transaction parser / serializer and sighash (legacy, BIP143, BIP341)
 js/psbt.js        PSBT v0/v2 parser + normalized model
 js/analysis.js    security checks and verdict
 js/ui.js          rendering (flow diagram, cards, annotated hex, JSON)
