@@ -188,10 +188,13 @@ function buildModel({ valueIn = 100000n, valueOut = 99000n, pathIn, pathOut, fpI
   ok('app does not listen for psbt-decoder:load', !/psbt-decoder:load/.test(app));
 }
 
-// No decoder CSP that would break Dustpan srcdoc inlining
+// No decoder CSP that would break Dustpan srcdoc inlining / host framing
 {
   const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
   ok('no meta CSP on decoder page', !/Content-Security-Policy/.test(html));
+  ok('no frame-ancestors on decoder page', !/frame-ancestors/.test(html));
+  ok('source link is ByteApps/psbt-decoder', /https:\/\/github\.com\/ByteApps\/psbt-decoder/.test(html));
+  ok('no ObjSal source link', !/github\.com\/ObjSal\/psbt-decoder/.test(html));
 }
 
 exit();
