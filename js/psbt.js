@@ -552,12 +552,16 @@
    * Whether a redeem/witness script checks a signature by this key. Only standard forms say so for
    * certain: a custom script may push a key, or its HASH160, without ever checking it, so that is null.
    */
-  function scriptChecksKey(script, pkHex, keyHash, network) {
-    const inner = Script.classifyInner(script, network);
+  function scriptChecksKey(script, pkHex, keyHash, inp) {
+    // Read the script once per input, not once per signature: both can be large.
+    if (!inp.scriptKeys || inp.scriptKeys.script !== script) {
+      inp.scriptKeys = { script, inner: Script.classifyInner(script, inp.network), pushes: new Set(Script.disassemble(script).filter(t => t.data).map(t => hex(t.data))) };
+    }
+    const { inner, pushes } = inp.scriptKeys;
     if (inner.type === 'p2pk') return pkHex === inner.pubkey;
     if (inner.type === 'p2pkh') return keyHash === inner.hash;
     if (inner.type === 'multisig' && script[script.length - 1] === 0xae) return inner.pubkeys.includes(pkHex);
-    return Script.disassemble(script).some(t => t.data && [pkHex, keyHash].includes(hex(t.data))) ? null : false;
+    return pushes.has(pkHex) || pushes.has(keyHash) ? null : false;
   }
 
   /**
@@ -580,11 +584,11 @@
     }
     if (t === 'p2wsh' || t === 'p2sh-p2wsh') {
       if (!inp.witnessScript) return null;
-      return scriptChecksKey(inp.witnessScript, pkHex, h, inp.network);
+      return scriptChecksKey(inp.witnessScript, pkHex, h, inp);
     }
     if (t === 'p2sh') {
       if (!inp.redeemScript) return null;
-      return scriptChecksKey(inp.redeemScript, pkHex, h, inp.network);
+      return scriptChecksKey(inp.redeemScript, pkHex, h, inp);
     }
     if (t === 'p2tr') {
       const xo = xonlyHex(pkHex);
@@ -646,6 +650,55 @@
     }
   }
 
+  /**
+   * Whether the locking script commits, by hash, to the redeem/witness script this spend type uses.
+   * PSBT script fields are only claims: a signature over a script the coin is not locked to proves nothing.
+   */
+  function scriptsAreCommitted(inp) {
+    const t = inp.spend.type, nested = t.startsWith('p2sh');
+    if (!nested && t !== 'p2wsh') return true; // the locking script itself is what gets signed
+    if (!inp.spkClass) return false;
+    let program = inp.spkClass.hash;
+    if (nested) {
+      if (!inp.redeemScript || hex(Crypto.hash160(inp.redeemScript)) !== program) return false;
+      if (t !== 'p2sh-p2wsh') return true;
+      program = Script.classifyOutput(inp.redeemScript, inp.network).hash;
+    }
+    return !!inp.witnessScript && hex(Crypto.sha256(inp.witnessScript)) === program;
+  }
+
+  /**
+   * Signature checks one buildModel call may make. They run synchronously at about 3 ms each, so this
+   * bounds how long a hostile file can freeze the page. Signatures beyond it stay "not checked".
+   */
+  const MAX_SIG_CHECKS = 1000;
+  /** A legacy sighash hashes the whole transaction again for each input: this many bytes cost one more check. */
+  const LEGACY_BYTES_PER_CHECK = 50000;
+
+  /** Per-call verification state: the remaining budget, and results so that repeated work is free. */
+  function createSigWork(tx) {
+    const bytes = tx.inputs.length * 41 + tx.outputs.reduce((n, o) => n + 9 + o.script.length, 0);
+    return { left: MAX_SIG_CHECKS, legacyCost: Math.floor(bytes / LEGACY_BYTES_PER_CHECK), msgs: new Map(), verdicts: new Map() };
+  }
+
+  /**
+   * Run one signature check within the budget. `msgKey` identifies the signed message, `sigKey` the key and signature.
+   * @returns {boolean|null} null when there is no message or the budget is used up
+   */
+  function checkWithinBudget(work, msgKey, sigKey, makeMsg, msgCost, verify) {
+    const id = msgKey + '|' + sigKey;
+    if (work.verdicts.has(id)) return work.verdicts.get(id);
+    const cost = 1 + (work.msgs.has(msgKey) ? 0 : msgCost);
+    if (work.left < cost) return null;
+    if (!work.msgs.has(msgKey)) work.msgs.set(msgKey, makeMsg());
+    const msg = work.msgs.get(msgKey);
+    if (!msg) return null;
+    work.left -= cost;
+    const verdict = verify(msg);
+    work.verdicts.set(id, verdict);
+    return verdict;
+  }
+
   /** @returns {true|false|null} true valid, false invalid, null could not check */
   function verifySignature(model, inp, sig, prevouts, cache) {
     try {
@@ -695,11 +748,11 @@
       }
       if (!inp.spkClass || inp.spkClass.type !== 'p2tr') return null;
 
-      const msg = Tx.sighashTaproot(model.tx, inp.index, sig.sighash, prevouts, { cache });
-      if (!msg) return null;
       const xo = bytesFromHex(inp.spkClass.hash);
       if (!xo || xo.length !== 32) return null;
-      return Crypto.schnorrVerify(msg, sigBytes.subarray(0, 64), xo);
+      return checkWithinBudget(cache.work, `${inp.index}|tap|${sig.sighash}`, sig.sig,
+        () => Tx.sighashTaproot(model.tx, inp.index, sig.sighash, prevouts, { cache }), 0,
+        (msg) => Crypto.schnorrVerify(msg, sigBytes.subarray(0, 64), xo));
     }
 
     if (!ECDSA_SIGHASH_OK.has(sig.sighash)) return null;
@@ -715,6 +768,9 @@
     if ((spend === 'p2wpkh' || spend === 'p2sh-p2wpkh' || spend === 'p2wsh' || spend === 'p2sh-p2wsh') && (!inp.utxo || prevouts.some(p => !p))) return null;
     if ((spend === 'p2pkh' || spend === 'p2pk' || spend === 'multisig' || spend === 'p2sh') && !inp.utxo) return null;
 
+    if (inp.scriptsCommitted === undefined) inp.scriptsCommitted = scriptsAreCommitted(inp);
+    if (!inp.scriptsCommitted) return null;
+
     const pkHex = recoverRawPubkey(inp, sig);
     if (!pkHex) return null;
     const commits = pubkeyCommitsToInput(pkHex, inp);
@@ -724,26 +780,25 @@
     const pk = bytesFromHex(pkHex);
     if (!pk) return null;
 
-    let scriptCode = null;
-    let msg = null;
+    let scriptCode;
+    const segwit = spend !== 'p2sh' && inp.spend.segwit;
     if (spend === 'p2wpkh' || spend === 'p2sh-p2wpkh') {
       scriptCode = Tx.p2wpkhScriptCode(Crypto.hash160(pk));
-      msg = Tx.sighashBip143(model.tx, inp.index, scriptCode, sig.sighash, prevouts, cache);
     } else if (spend === 'p2wsh' || spend === 'p2sh-p2wsh') {
       scriptCode = inp.witnessScript;
-      if (scriptHasCodeSeparator(scriptCode)) return null;
-      msg = Tx.sighashBip143(model.tx, inp.index, scriptCode, sig.sighash, prevouts, cache);
-    } else if (spend === 'p2pkh' || spend === 'p2pk' || spend === 'multisig') {
-      scriptCode = inp.utxo.script;
-      if (scriptHasCodeSeparator(scriptCode)) return null;
-      msg = Tx.sighashLegacy(model.tx, inp.index, scriptCode, sig.sighash);
     } else if (spend === 'p2sh') {
       scriptCode = inp.redeemScript;
-      if (scriptHasCodeSeparator(scriptCode)) return null;
-      msg = Tx.sighashLegacy(model.tx, inp.index, scriptCode, sig.sighash);
+    } else {
+      scriptCode = inp.utxo.script;
     }
-    if (!msg) return null;
-    return Crypto.ecdsaVerify(msg, der, pk);
+    if (scriptHasCodeSeparator(scriptCode)) return null;
+    // The key commits to this input, so the input fixes scriptCode and the message varies by sighash type only.
+    return checkWithinBudget(cache.work, `${inp.index}|ecdsa|${sig.sighash}`, `${pkHex}|${sig.sig}`,
+      () => segwit
+        ? Tx.sighashBip143(model.tx, inp.index, scriptCode, sig.sighash, prevouts, cache)
+        : Tx.sighashLegacy(model.tx, inp.index, scriptCode, sig.sighash),
+      segwit ? 0 : cache.work.legacyCost,
+      (msg) => Crypto.ecdsaVerify(msg, der, pk));
   }
 
   /**
@@ -758,14 +813,18 @@
     if (!fits || !layout.pubkeys) {
       for (const s of raws) s.verified = verifySignature(model, inp, s, prevouts, cache);
     } else {
-      // Like OP_CHECKMULTISIG: signatures must follow the key order, each key used at most once.
-      let next = 0;
+      // Like OP_CHECKMULTISIG: signatures must follow the key order, and every attempt uses up its key, so
+      // there are at most as many attempts as keys. Script order finds a match whenever Core's walk from
+      // the end does. Once a signature matched no key the input has failed, and later ones are not tried.
+      let next = 0, failed = false;
       for (const s of raws) {
-        let verdict = false;
+        let verdict = failed ? null : false;
         for (let k = next; k < layout.pubkeys.length && verdict === false; k++) {
           verdict = verifySignature(model, inp, { ...s, pubkey: layout.pubkeys[k] }, prevouts, cache);
-          if (verdict === true) { s.pubkey = layout.pubkeys[k]; next = k + 1; }
+          if (verdict !== null) next = k + 1;
+          if (verdict === true) s.pubkey = layout.pubkeys[k];
         }
+        if (verdict === false) failed = true;
         s.verified = verdict;
       }
     }
@@ -775,6 +834,7 @@
   function verifyModelSignatures(model) {
     const prevouts = prevoutList(model);
     const cache = Tx.createSighashCache();
+    cache.work = createSigWork(model.tx);
     let any = false, anyBad = false, anyUnchecked = false;
     for (const inp of model.inputs) {
       inp.network = model.network;
@@ -1029,5 +1089,5 @@
     return model;
   }
 
-  root.Psbt = { MAGIC, isPsbt, parsePsbt, buildModel, prevoutsFromTxs, prevoutsFromExplorer, sighashName, SIGHASH_NAMES, GLOBAL_TYPES, INPUT_TYPES, OUTPUT_TYPES };
+  root.Psbt = { MAGIC, MAX_SIG_CHECKS, isPsbt, parsePsbt, buildModel, prevoutsFromTxs, prevoutsFromExplorer, sighashName, SIGHASH_NAMES, GLOBAL_TYPES, INPUT_TYPES, OUTPUT_TYPES };
 })(typeof window !== 'undefined' ? window : globalThis);
