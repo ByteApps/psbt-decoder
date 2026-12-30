@@ -110,6 +110,63 @@ const EXAMPLE_TX = fs.readFileSync(path.join(__dirname, '../example1.hex'), 'utf
       await page.close();
     }
 
+    // Embed: the frame height shrinks again, and warnings are never hidden
+    {
+      const page = await context.newPage();
+      await page.setViewportSize({ width: 360, height: 800 });
+      const wrapper = `<!doctype html><script>var h=0;addEventListener('message',e=>{if(e.data&&e.data.type==='psbt-decoder:height'){h=e.data.height;document.getElementById('dec').style.height=h+'px';}});</script><iframe id="dec" style="width:100%;height:2000px;border:0" src="${pagesBase}?embed=1#${EXAMPLE_TX}"></iframe>`;
+      await page.setContent(wrapper, { waitUntil: 'networkidle' });
+      const frame = page.frames().find((f) => f !== page.mainFrame());
+      await frame.waitForSelector('#checks .check', { state: 'attached' });
+      await page.waitForFunction(() => window.h > 0);
+      const content = () => frame.evaluate(() => Math.ceil(document.body.getBoundingClientRect().height));
+      await page.waitForTimeout(300);
+      eq('embed reports its content height, not the frame height', await page.evaluate(() => window.h), await content());
+      ok('embed with a warning: checks open', await frame.locator('#checks').isVisible());
+      const all = await frame.locator('.check').count();
+      const problems = await frame.locator('.check.warn, .check.danger').count();
+      eq('auto-opened checks show only warnings and dangers', await frame.locator('.check:visible').count(), problems);
+      ok('there are passed checks to reveal', problems > 0 && all > problems);
+      const filtered = await page.evaluate(() => window.h);
+      const order = () => frame.evaluate(() => ({ afterVerdict: document.getElementById('verdict').nextElementSibling.id, afterFlow: document.getElementById('flow-panel').nextElementSibling.id }));
+      eq('embed with a warning: checks panel follows the verdict in the document', (await order()).afterVerdict, 'checks-panel');
+      const top = async (sel) => (await frame.locator(sel).boundingBox()).y;
+      ok('and on screen, above the stat tiles', (await top('#verdict')) < (await top('#checks-panel')) && (await top('#checks-panel')) < (await top('#stats')));
+      const chips = () => frame.locator('.checks-filter .chip').allTextContents();
+      const shownChips = await chips();
+      ok(`embed hides zero-count chips (${shownChips.join(', ')})`, shownChips.length > 0 && !shownChips.some((t) => /^0 /.test(t)));
+      const more = frame.getByRole('button', { name: `Show all ${all} checks` });
+      eq('the button is labelled with the total', await more.count(), 1);
+      ok('Show all checks is a 44px button', (await frame.locator('#show-all-checks').boundingBox()).height >= 44);
+      await more.click();
+      eq('Show all checks reveals every check', await frame.locator('.check:visible').count(), all);
+      eq('the button goes away', await more.count(), 0);
+      await page.waitForTimeout(300);
+      ok('the frame is told the taller height', (await page.evaluate(() => window.h)) > filtered);
+      eq('heading does not claim a pass', await frame.evaluate(() => /all passed/i.test(document.body.textContent)), false);
+      const narrow = await page.evaluate(() => window.h);
+      await page.setViewportSize({ width: 800, height: 360 });
+      await page.waitForTimeout(500);
+      ok('embed height shrinks on a wider screen', (await page.evaluate(() => window.h)) < narrow);
+      await frame.evaluate(() => UI.renderChecks(document.getElementById('checks'), { checks: [{ level: 'info', title: 't', detail: 'd' }] }));
+      ok('embed without warnings: checks collapsed', !(await frame.locator('#checks').isVisible()));
+      eq('a new transaction without warnings: checks panel back after the money flow', (await order()).afterFlow, 'checks-panel');
+      ok('and on screen, below it', (await top('#checks-panel')) > (await top('#flow-panel')));
+      eq('one info check: one chip', (await chips()).join(), '1 info');
+      await frame.locator('#checks-panel > h2').click();
+      eq('opened by hand without warnings: every check, no button', `${await frame.locator('.check:visible').count()} ${await frame.locator('#show-all-checks').count()}`, '1 0');
+      await page.goto(`${pagesBase}?embed=1#${encodeURIComponent(require('../fixtures.json').p2wpkh_unsigned)}`, { waitUntil: 'networkidle' });
+      await page.waitForSelector('#checks .check', { state: 'attached' });
+      const head = await page.locator('#checks-panel > h2').textContent();
+      ok(`heading with nothing to warn about says "no warnings" (${head})`, head === 'Security checks · no warnings');
+      await page.goto(`${pagesBase}#${EXAMPLE_TX}`, { waitUntil: 'networkidle' });
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.waitForSelector('#checks .check', { state: 'attached' });
+      eq('standalone with a warning: checks stay after the money flow', await page.evaluate(() => document.getElementById('flow-panel').nextElementSibling.id), 'checks-panel');
+      eq('standalone keeps all four chips', await page.locator('.checks-filter .chip').count(), 4);
+      await page.close();
+    }
+
     // Dustpan offline-style srcdoc: CSS and JS inlined (no external files)
     {
       const page = await context.newPage();

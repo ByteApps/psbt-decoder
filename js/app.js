@@ -17,7 +17,9 @@
   if (embed) document.body.classList.add('embed');
   function postHeight() {
     if (!embed || window.parent === window) return;
-    parent.postMessage({ type: 'psbt-decoder:height', height: document.documentElement.scrollHeight }, '*');
+    // The body, not documentElement.scrollHeight: that is never less than the
+    // frame's own height, so the frame could grow but never shrink.
+    parent.postMessage({ type: 'psbt-decoder:height', height: Math.ceil(document.body.getBoundingClientRect().height) }, '*');
   }
   if (embed && 'ResizeObserver' in window) new ResizeObserver(postHeight).observe(document.body);
   if (embed) {
@@ -64,7 +66,7 @@
       const parts = [];
       if (n.danger) parts.push(`${n.danger} critical`);
       if (n.warn) parts.push(`${n.warn} warning${n.warn === 1 ? '' : 's'}`);
-      $('checks-panel').querySelector('h2').textContent = 'Security checks' + (parts.length ? ` · ${parts.join(' · ')}` : ' · all passed');
+      $('checks-panel').querySelector('h2').textContent = 'Security checks' + (parts.length ? ` · ${parts.join(' · ')}` : ' · no warnings');
     }
     UI.renderInputs($('inputs'), model);
     UI.renderOutputs($('outputs'), model);

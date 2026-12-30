@@ -127,8 +127,11 @@
         add('info', 'No change output could be confirmed',
           'Derivation data is present, but no output both matches an input fingerprint and has a public key that locks that output. Treat destinations as external until you verify them.');
       }
+    } else if (model.kind === 'psbt' && inputs.length && inputs.every(i => i.finalized)) {
+      // Finalizing drops the derivation paths, so their absence is expected here.
+      add('info', 'Change cannot be identified', 'A finished transaction no longer says which outputs are yours. Check every address and amount.');
     } else {
-      add('warn', 'Change cannot be identified', model.kind === 'psbt' ? 'No BIP32 derivation paths are present, so none of the outputs can be proven to belong to the signer. Treat every output as an external payment and verify the addresses.' : 'A raw transaction carries no key information. Verify every destination address manually.');
+      add('warn', 'Change cannot be identified', model.kind === 'psbt' ? 'This transaction does not say which outputs are yours. Treat every output as a payment to someone else and check each address.' : 'A raw transaction does not say which outputs are yours. Check every address and amount.');
     }
     if (outputs.length > 10) add('info', `${outputs.length} outputs`, 'Batch payment / distribution. Check that every destination is intended.');
     if (inputs.length > 10) add('info', `${inputs.length} inputs`, 'Many inputs are being consolidated into this transaction.');
