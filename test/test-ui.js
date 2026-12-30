@@ -35,6 +35,10 @@ function decodeFixture(name) {
   ok('verdict html', /verdict/.test(verdict.innerHTML) && /No structural problems/.test(verdict.innerHTML));
   ok('stats fee', /Fee/.test(stats.innerHTML));
   ok('flow svg', /<svg/.test(flow.innerHTML));
+  const list = flow.innerHTML.slice(flow.innerHTML.indexOf('class="flow-list"'));
+  ok('phone list names every input and output in full',
+    [...model.inputs, ...model.outputs].every(x => x.address && list.includes(x.address)));
+  eq('phone list rows: inputs, outputs and the fee', (list.match(/<li /g) || []).length, model.inputs.length + model.outputs.length + 1);
   ok('checks rows', /class="check/.test(checks.innerHTML));
   ok('input card', /class="card"/.test(inputs.innerHTML));
   ok('output change chip', /chip blue">change/.test(outputs.innerHTML));
