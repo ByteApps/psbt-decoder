@@ -125,7 +125,7 @@ function oneInOneOutPsbt({ valueIn = 100000n, valueOut = 99000n, pathIn, pathOut
     outputs: [[]],
   })), 'psbt', 'mainnet')).checks.find(c => /Change cannot be identified/.test(c.title));
   eq('all inputs finalized: change check is info', run(2).level, 'info');
-  ok('finalized detail explains the missing paths', /finalizing removes/.test(run(2).detail) && /Verify every destination/.test(run(2).detail));
+  eq('finalized detail says what to do', run(2).detail, 'A finished transaction no longer says which outputs are yours. Check every address and amount.');
   eq('one of two finalized: still a warning', run(1).level, 'warn');
   eq('unsigned without paths: still a warning', run(0).level, 'warn');
 }

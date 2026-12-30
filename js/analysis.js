@@ -129,7 +129,7 @@
       }
     } else if (model.kind === 'psbt' && inputs.length && inputs.every(i => i.finalized)) {
       // Finalizing drops the derivation paths, so their absence is expected here.
-      add('info', 'Change cannot be identified', 'All inputs are finalized, and finalizing removes the BIP32 derivation paths, so none of the outputs can be proven to belong to the signer. Verify every destination address and amount.');
+      add('info', 'Change cannot be identified', 'A finished transaction no longer says which outputs are yours. Check every address and amount.');
     } else {
       add('warn', 'Change cannot be identified', model.kind === 'psbt' ? 'No BIP32 derivation paths are present, so none of the outputs can be proven to belong to the signer. Treat every output as an external payment and verify the addresses.' : 'A raw transaction carries no key information. Verify every destination address manually.');
     }

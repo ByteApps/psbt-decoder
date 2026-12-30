@@ -154,13 +154,17 @@
   function renderChecks(el, a) {
     const counts = { danger: 0, warn: 0, ok: 0, info: 0 };
     a.checks.forEach(c => counts[c.level]++);
-    el.innerHTML = `<div class="checks-filter">${['danger', 'warn', 'ok', 'info'].map(l => `<span class="chip ${{ danger: 'red', warn: 'yellow', ok: 'green', info: 'blue' }[l]}">${counts[l]} ${l === 'warn' ? 'warning' : l}${counts[l] === 1 || l === 'info' ? '' : 's'}</span>`).join('')}</div>
+    const panel = el.closest && el.closest('#checks-panel');
+    const embed = !!panel && panel.ownerDocument.body.classList.contains('embed');
+    el.innerHTML = `<div class="checks-filter">${['danger', 'warn', 'ok', 'info'].filter(l => !embed || counts[l]).map(l => `<span class="chip ${{ danger: 'red', warn: 'yellow', ok: 'green', info: 'blue' }[l]}">${counts[l]} ${l === 'warn' ? 'warning' : l}${counts[l] === 1 || l === 'info' ? '' : 's'}</span>`).join('')}</div>
       <div class="checks">${a.checks.map(c => `<div class="check ${c.level}"><div class="ic">${ICONS[c.level]}</div><div><div class="t">${esc(c.title)}</div><div class="d">${esc(c.detail)}</div></div></div>`).join('')}</div>`;
     // Embeds collapse this panel: never announce a warning and keep it hidden.
-    const panel = el.closest && el.closest('#checks-panel');
-    if (panel && panel.ownerDocument.body.classList.contains('embed')) {
+    if (embed) {
       const problems = counts.warn + counts.danger;
       panel.classList.toggle('open', problems > 0);
+      // Problems are read next: move the panel itself, so reading order matches.
+      const after = panel.ownerDocument.getElementById(problems > 0 ? 'verdict' : 'flow-panel');
+      if (after) after.after(panel);
       // Opened by itself, it shows only what opened it: the embedding frame has a height limit.
       const only = problems > 0 && counts.ok + counts.info > 0;
       el.classList.toggle('only-problems', only);
@@ -168,7 +172,7 @@
         const more = panel.ownerDocument.createElement('button');
         more.type = 'button';
         more.id = 'show-all-checks';
-        more.textContent = 'Show all checks';
+        more.textContent = `Show all ${a.checks.length} checks`;
         more.addEventListener('click', () => { el.classList.remove('only-problems'); more.remove(); });
         el.appendChild(more);
       }
