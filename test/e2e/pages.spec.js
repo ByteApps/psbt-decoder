@@ -174,6 +174,7 @@ const EXAMPLE_TX = fs.readFileSync(path.join(__dirname, '../example1.hex'), 'utf
       for (const width of [601, 768, 820, 821]) {
         await page.setViewportSize({ width, height: 800 });
         ok(`${width}px: money flow not cut off`, !(await cutOff()));
+        if (width <= 820) ok(`${width}px: amounts not cut off`, await page.evaluate(() => [...document.querySelectorAll('.stat .v:not(.mono)')].every(e => e.scrollWidth <= e.clientWidth)));
       }
       // Height message to parent (we are top-level here so postHeight no-ops; still ensure no throw)
       ok('embed no crash', true);
