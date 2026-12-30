@@ -110,6 +110,26 @@ function oneInOneOutPsbt({ valueIn = 100000n, valueOut = 99000n, pathIn, pathOut
   ok('no change warn', analysis.checks.some(c => c.level === 'warn' && /Change cannot be identified/.test(c.title)));
 }
 
+// Finalizing removes the paths: info only when EVERY input is finalized
+{
+  const spk = '0014' + 'aa'.repeat(20);
+  const unsigned = {
+    version: 2, locktime: 0,
+    inputs: ['11', '22'].map(h => ({ txid: h.repeat(32), vout: 0, scriptSig: new Uint8Array(0), sequence: 0xffffffff, witness: [] })),
+    outputs: [{ value: 1000n, script: Bytes.hexToBytes(spk) }],
+  };
+  const finalWitness = kv(0x08, new Uint8Array(0), Uint8Array.of(2, 1, 0x01, 1, 0x02));
+  const run = (finalized) => Analysis.analyze(Psbt.buildModel(Psbt.parsePsbt(buildPsbtV0({
+    txBytes: Tx.serializeTx(unsigned, false),
+    inputs: [0, 1].map(i => i < finalized ? [witnessUtxo(2000n, spk), finalWitness] : [witnessUtxo(2000n, spk)]),
+    outputs: [[]],
+  })), 'psbt', 'mainnet')).checks.find(c => /Change cannot be identified/.test(c.title));
+  eq('all inputs finalized: change check is info', run(2).level, 'info');
+  ok('finalized detail explains the missing paths', /finalizing removes/.test(run(2).detail) && /Verify every destination/.test(run(2).detail));
+  eq('one of two finalized: still a warning', run(1).level, 'warn');
+  eq('unsigned without paths: still a warning', run(0).level, 'warn');
+}
+
 // Fixture: signed status wording
 {
   const fx = require('./fixtures.json');

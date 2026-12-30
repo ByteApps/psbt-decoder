@@ -156,6 +156,23 @@
     a.checks.forEach(c => counts[c.level]++);
     el.innerHTML = `<div class="checks-filter">${['danger', 'warn', 'ok', 'info'].map(l => `<span class="chip ${{ danger: 'red', warn: 'yellow', ok: 'green', info: 'blue' }[l]}">${counts[l]} ${l === 'warn' ? 'warning' : l}${counts[l] === 1 || l === 'info' ? '' : 's'}</span>`).join('')}</div>
       <div class="checks">${a.checks.map(c => `<div class="check ${c.level}"><div class="ic">${ICONS[c.level]}</div><div><div class="t">${esc(c.title)}</div><div class="d">${esc(c.detail)}</div></div></div>`).join('')}</div>`;
+    // Embeds collapse this panel: never announce a warning and keep it hidden.
+    const panel = el.closest && el.closest('#checks-panel');
+    if (panel && panel.ownerDocument.body.classList.contains('embed')) {
+      const problems = counts.warn + counts.danger;
+      panel.classList.toggle('open', problems > 0);
+      // Opened by itself, it shows only what opened it: the embedding frame has a height limit.
+      const only = problems > 0 && counts.ok + counts.info > 0;
+      el.classList.toggle('only-problems', only);
+      if (only) {
+        const more = panel.ownerDocument.createElement('button');
+        more.type = 'button';
+        more.id = 'show-all-checks';
+        more.textContent = 'Show all checks';
+        more.addEventListener('click', () => { el.classList.remove('only-problems'); more.remove(); });
+        el.appendChild(more);
+      }
+    }
   }
 
   // ------------------------------------------------------------------ scripts
