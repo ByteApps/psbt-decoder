@@ -166,6 +166,10 @@ const EXAMPLE_TX = fs.readFileSync(path.join(__dirname, '../example1.hex'), 'utf
       ok('embed hides details', !(await page.locator('#details-panel').isVisible()));
       ok('embed shows verdict', await page.locator('#verdict').isVisible());
       ok('embed shows flow', await page.locator('#flow').isVisible());
+      ok('wide: diagram, no list', await page.locator('svg.flow').isVisible() && !(await page.locator('.flow-list').isVisible()));
+      await page.setViewportSize({ width: 300, height: 800 });
+      ok('phone: list, no diagram', await page.locator('.flow-list').isVisible() && !(await page.locator('svg.flow').isVisible()));
+      ok('phone: nothing cut off sideways', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       // Height message to parent (we are top-level here so postHeight no-ops; still ensure no throw)
       ok('embed no crash', true);
       await page.close();

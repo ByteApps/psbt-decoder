@@ -90,7 +90,8 @@
     const centerH = Math.max(inTh.reduce((s, v) => s + v, 0), outTh.reduce((s, v) => s + v, 0));
     const cyTop = padTop + ((H - padTop - padBot) - centerH) / 2;
 
-    const parts = [];
+    const parts = [], list = []; // list: the same rows as text, shown instead of the diagram on phones
+    const row = (color, l1, tag, sub) => `<li style="--c:${color}"><b>${esc(l1)}</b>${tag ? ` <em>${esc(tag)}</em>` : ''}<br><code>${esc(sub)}</code></li>`;
     parts.push(`<text class="head" x="${xInBar + barW}" y="18" text-anchor="end">${nL} input${nL === 1 ? '' : 's'}${knownIn ? ' · ' + esc(btc(sumIn)) : ' · amounts unknown'}</text>`);
     parts.push(`<text class="head" x="${xOutBar}" y="18">${outs.length} output${outs.length === 1 ? '' : 's'} · ${esc(btc(model.totalOut))}${feeRow ? ' + fee' : ''}</text>`);
     parts.push(`<rect class="center" x="${cx}" y="${cyTop}" width="${cxW}" height="${Math.max(centerH, 2)}" rx="3"/>`);
@@ -113,13 +114,15 @@
       parts.push(ribbon(xInBar + barW, y - t / 2, t, cx, cyIn, t, color, label, !knownIn));
       cyIn += t;
       const l1 = `#${i}  ${inp.value === null ? '? BTC' : btc(inp.value)}`;
+      const state = STATUS_CHIP[inp.status] ? STATUS_CHIP[inp.status][1] : inp.status;
+      list.push(row(color, l1, state, inp.address || inp.txid + ':' + inp.vout));
       const l2 = inp.address ? short(inp.address, 12, 8) : short(inp.txid, 8, 6) + ':' + inp.vout;
       if (many) parts.push(`<text x="${xInBar - 8}" y="${y + 4}" text-anchor="end">${esc(l1)} <tspan class="sub">${esc(l2)}</tspan></text>`);
-      else parts.push(`<text x="${xInBar - 8}" y="${y - 1}" text-anchor="end">${esc(l1)}</text><text class="sub" x="${xInBar - 8}" y="${y + 11}" text-anchor="end">${esc(l2)} · ${esc(STATUS_CHIP[inp.status] ? STATUS_CHIP[inp.status][1] : inp.status)}</text>`);
+      else parts.push(`<text x="${xInBar - 8}" y="${y - 1}" text-anchor="end">${esc(l1)}</text><text class="sub" x="${xInBar - 8}" y="${y + 11}" text-anchor="end">${esc(l2)} · ${esc(state)}</text>`);
     });
     // Outputs
     let cyOut = cyTop;
-    const outRows = outs.map((o, i) => ({ kind: o.isChange ? 'change' : (o.type === 'op_return' ? 'op_return' : (o.problems.some(p => p.level === 'danger') || ['nonstandard', 'witness_unknown', 'empty'].includes(o.type) ? 'danger' : 'external')), value: o.value, idx: i, label: `#${i} · ${btc(o.value)} · ${o.isChange ? 'change claim' : o.type === 'op_return' ? 'OP_RETURN' : 'external'} · ${o.address || o.spkClass.description}`, sub: o.address ? short(o.address, 12, 8) : o.spkClass.description }));
+    const outRows = outs.map((o, i) => ({ kind: o.isChange ? 'change' : (o.type === 'op_return' ? 'op_return' : (o.problems.some(p => p.level === 'danger') || ['nonstandard', 'witness_unknown', 'empty'].includes(o.type) ? 'danger' : 'external')), value: o.value, idx: i, label: `#${i} · ${btc(o.value)} · ${o.isChange ? 'change claim' : o.type === 'op_return' ? 'OP_RETURN' : 'external'} · ${o.address || o.spkClass.description}`, sub: o.address ? short(o.address, 12, 8) : o.spkClass.description, full: o.address || o.spkClass.description }));
     if (feeRow) outRows.push({ kind: 'fee', value: model.fee, idx: null, label: `Miner fee · ${btc(model.fee)}`, sub: 'miner fee' });
     outRows.forEach((o, i) => {
       const t = outTh[i];
@@ -130,10 +133,12 @@
       cyOut += t;
       const l1 = `${o.idx === null ? 'fee' : '#' + o.idx}  ${btc(o.value)}`;
       const tag = o.kind === 'change' ? 'change' : o.kind === 'fee' ? '' : o.kind === 'op_return' ? 'data' : o.kind === 'danger' ? 'NON-STANDARD' : 'external';
+      list.push(row(color, l1, tag, o.full || o.sub));
       if (many) parts.push(`<text x="${xOutBar + barW + 8}" y="${y + 4}">${esc(l1)} <tspan class="sub">${esc(o.sub)}</tspan></text>`);
       else parts.push(`<text x="${xOutBar + barW + 8}" y="${y - 1}">${esc(l1)}${tag ? ` <tspan fill="${color}" font-size="10">${tag}</tspan>` : ''}</text><text class="sub" x="${xOutBar + barW + 8}" y="${y + 11}">${esc(o.sub)}</text>`);
     });
     el.innerHTML = `<svg class="flow" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMin meet" style="min-width:${Math.min(W, 760)}px">${parts.join('')}</svg>
+      <div class="flow-list"><h3>From</h3><ul>${list.slice(0, nL).join('')}</ul><h3>To</h3><ul>${list.slice(nL).join('')}</ul></div>
       <div class="legend"><span style="--c:${COLORS.input}">signed input</span><span style="--c:${COLORS.unsignedInput}">unsigned input</span><span style="--c:${COLORS.external}">external output</span><span style="--c:${COLORS.change}">change (back to signer)</span><span style="--c:${COLORS.fee}">miner fee</span><span style="--c:${COLORS.op_return}">OP_RETURN</span><span style="--c:${COLORS.danger}">problem</span></div>`;
   }
 
