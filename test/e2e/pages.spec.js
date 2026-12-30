@@ -169,7 +169,12 @@ const EXAMPLE_TX = fs.readFileSync(path.join(__dirname, '../example1.hex'), 'utf
       ok('wide: diagram, no list', await page.locator('svg.flow').isVisible() && !(await page.locator('.flow-list').isVisible()));
       await page.setViewportSize({ width: 300, height: 800 });
       ok('phone: list, no diagram', await page.locator('.flow-list').isVisible() && !(await page.locator('svg.flow').isVisible()));
-      ok('phone: nothing cut off sideways', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const cutOff = () => page.evaluate(() => { const f = document.querySelector('#flow'); return document.documentElement.scrollWidth > innerWidth || f.scrollWidth > f.clientWidth; });
+      ok('phone: nothing cut off sideways', !(await cutOff()));
+      for (const width of [601, 768, 820, 821]) {
+        await page.setViewportSize({ width, height: 800 });
+        ok(`${width}px: money flow not cut off`, !(await cutOff()));
+      }
       // Height message to parent (we are top-level here so postHeight no-ops; still ensure no throw)
       ok('embed no crash', true);
       await page.close();

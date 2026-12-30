@@ -176,10 +176,12 @@ table.fields td.mono { font-family: var(--mono); word-break: break-all; }
 .muted { color: var(--fg3); }
 footer { text-align: center; color: var(--fg3); font-size: 12px; padding: 20px; border-top: 1px solid var(--border); }
 @media (max-width: 720px) { .kv { grid-template-columns: 1fr; } header { flex-wrap: wrap; } main { padding: 14px; } .verdict { flex-wrap: wrap; } .verdict .chips { margin-left: 0; } }
-/* Phones: the diagram would be cut off after the inputs, so list the same rows instead. */
-@media (max-width: 600px) {
+/* Phones and tablets: the diagram needs 760px and would be cut off, so list the same rows instead. */
+@media (max-width: 820px) {
   svg.flow { display: none; }
   .flow-list { display: block; }
+}
+@media (max-width: 600px) {
   .stats { grid-template-columns: 1fr 1fr; }
   .stat .v:not(.mono) { font-size: 14px; white-space: normal; }
   .stat .s { white-space: normal; overflow-wrap: anywhere; }
