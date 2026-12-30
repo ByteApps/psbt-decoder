@@ -26,18 +26,21 @@
 
     // --- Signing status
     const verified = model.signaturesVerified === true;
+    const counted = inputs.every(i => i.need !== null && i.have >= i.need);
     const statusText = {
       unsigned: ['info', 'Unsigned', 'No signatures are present. Nothing can be broadcast from this data; it still needs to be signed by the required keys.'],
       partial: ['info', 'Partially signed', 'Some inputs carry signatures (or some multisig signatures are collected) but the transaction is not complete.'],
-      signed: ['info', verified ? 'Fully signed' : 'Fully signed', verified ? 'All inputs carry the required signatures, and those signatures verified against the transaction sighash.' : 'All inputs carry the required number of signatures.'],
-      finalized: ['info', 'Finalized', verified ? 'All inputs are finalized, a transaction can be extracted, and the signatures verified.' : 'All inputs are finalized and a transaction can be extracted.'],
-      invalid: ['danger', 'Invalid signatures', 'One or more signatures failed verification, or an ECDSA input used sighash type 0. Do not treat this transaction as signed.'],
+      signed: ['info', verified ? 'Fully signed' : 'Fully signed', verified ? 'All inputs carry the required signatures, and those signatures verified against the transaction sighash.' : !counted ? 'All inputs carry final data, but this decoder could not confirm that every required signature is there.' : 'All inputs carry the required number of signatures, but not every signature was verified.'],
+      finalized: ['info', 'Finalized', verified ? 'All inputs are finalized, a transaction can be extracted, and the signatures verified.' : 'All inputs are finalized and a transaction can be extracted, but not every signature was verified.'],
+      invalid: ['danger', 'Invalid signatures', 'One or more signatures are missing, misplaced or failed verification, or an ECDSA input used sighash type 0. Do not treat this transaction as signed.'],
       empty: ['danger', 'No inputs', 'Transaction has no inputs and is invalid.'],
     }[model.status] || ['warn', model.status, ''];
     add(statusText[0], `Signing status: ${statusText[1]}`, statusText[2]);
     if (model.signaturesVerified === null && inputs.some(i => (i.signatures && i.signatures.length) || (i.rawSignatures && i.rawSignatures.length) || i.finalized)) {
       add('info', 'Some signatures could not be checked',
-        'Verification needs the previous output script and amount (and, for SegWit/Taproot, every input’s prevout). Missing UTXO data means those signatures were not cryptographically checked.');
+        inputs.some(i => !i.utxo)
+          ? 'Verification needs the previous output script and amount (and, for SegWit/Taproot, every input’s prevout). Missing UTXO data means those signatures were not cryptographically checked.'
+          : 'The UTXO data is present, but at least one input uses a script, sighash type or signature layout this decoder cannot check, so those signatures were not cryptographically checked.');
     }
     inputs.forEach(i => {
       if (i.status === 'partial') add('info', `Input #${i.index} partially signed`, `${i.have} of ${i.need} required signature(s) present (${i.spend.label}).`);
@@ -76,7 +79,7 @@
       const all = new Set([...i.sighashes, ...(i.declaredSighash !== undefined ? [i.declaredSighash] : [])]);
       for (const sh of all) {
         const base = sh & 0x1f, acp = sh & 0x80;
-        const fromEcdsa = [...i.signatures, ...i.rawSignatures].some(s => s.kind === 'ecdsa' && s.sighash === sh);
+        const fromEcdsa = [...i.signatures, ...i.rawSignatures].some(s => s.kind === 'ecdsa' && s.sighash === sh && !(sh === 0 && s.positioned === false));
         const fromSchnorr = [...i.signatures, ...i.rawSignatures].some(s => s.kind === 'schnorr' && s.sighash === sh);
         const ecdsaContext = fromEcdsa || (i.declaredSighash === sh && !fromSchnorr && !i.spend.taproot);
         const name = Psbt.sighashName(sh, { ecdsa: ecdsaContext && sh === 0 });

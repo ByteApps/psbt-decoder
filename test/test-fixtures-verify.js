@@ -55,4 +55,11 @@ for (const [good, bad, finalized] of cases) {
   eq('sighash single verified', s2.verified, true);
 }
 
+// Finalized by embit: the final scriptSig/witness on its own must carry the whole model to verified
+for (const name of ['p2pkh_finalized', 'p2wpkh_finalized', 'p2shp2wpkh_finalized', 'taproot_signed']) {
+  const m = model(name);
+  eq(name + ' model verified', m.signaturesVerified, true);
+  eq(name + ' model finalized', m.status, 'finalized');
+}
+
 exit();
